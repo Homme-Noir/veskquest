@@ -1,0 +1,10 @@
+cd veskquest
+
+echo "__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+/tmp/
+.mypy_cache/
+" > .gitignore
