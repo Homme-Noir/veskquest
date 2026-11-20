@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veskquest"
+dynamic = ["version"]
+description = "Make Vesktop detect a game as running, for Discord Quests on Linux."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["requests>=2.31.0", "rich>=13.7.0"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+veskquest = "veskquest.cli:main"
+
+[tool.setuptools]
+packages = ["veskquest"]
+
+[tool.setuptools.dynamic]
+version = { attr = "veskquest.__version__" }
+
+[tool.pylint.design]
+# VeskquestApp is the menu controller (one public handler per menu entry), and
+# ClientSpec/ActiveProcess are plain data records.
+max-public-methods = 30
+max-attributes = 12
+min-public-methods = 1
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

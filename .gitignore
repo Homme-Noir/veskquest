@@ -1,10 +1,10 @@
-cd veskquest
-
-echo "__pycache__/
+__pycache__/
 *.py[cod]
 *$py.class
 .venv/
 venv/
-/tmp/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
 .mypy_cache/
-" > .gitignore
