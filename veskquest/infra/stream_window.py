@@ -84,7 +84,8 @@ def run(title: str, pid: int, ends_at: int) -> int:
     except ValueError:
         gi.require_version("Gtk", "3.0")
         gtk4 = False
-    from gi.repository import GLib, Gtk  # pylint: disable=import-outside-toplevel,import-error
+    # pylint: disable-next=import-outside-toplevel,import-error,no-name-in-module
+    from gi.repository import GLib, Gtk
 
     loop = GLib.MainLoop()
     window = Gtk.Window(title=title)
@@ -150,8 +151,7 @@ def _start_hidden_on_hyprland(command: List[str]) -> str:
     attempts = [
         # Lua config (Hyprland 0.55 and newer)
         (
-            ["hyprctl", "dispatch",
-             f'hl.dsp.exec_cmd([==[{shell_command}]==], {{ workspace = "{rule}" }})'],
+            ["hyprctl", "dispatch", f'hl.dsp.exec_cmd([==[{shell_command}]==], {{ workspace = "{rule}" }})'],
             f"hyprctl dispatch 'hl.dsp.workspace.toggle_special(\"{SPECIAL_WORKSPACE}\")'",
         ),
         # Classic config syntax
@@ -164,9 +164,7 @@ def _start_hidden_on_hyprland(command: List[str]) -> str:
         if "]==]" in shell_command and "hl.dsp" in dispatch[-1]:
             continue
         try:
-            result = subprocess.run(
-                dispatch, capture_output=True, text=True, timeout=5, check=False
-            )
+            result = subprocess.run(dispatch, capture_output=True, text=True, timeout=5, check=False)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         if result.returncode == 0 and result.stdout.strip() == "ok":
@@ -178,14 +176,29 @@ def open_window(title: str, pid: int, ends_at: int) -> WindowResult:
     """Open the stream window in the background, out of the way."""
     python = _python_with_gtk()
     if python:
-        command = [python, "-I", os.path.abspath(__file__),
-                   "--title", title, "--pid", str(pid), "--ends", str(ends_at)]
+        command = [
+            python,
+            "-I",
+            os.path.abspath(__file__),
+            "--title",
+            title,
+            "--pid",
+            str(pid),
+            "--ends",
+            str(ends_at),
+        ]
     elif shutil.which("yad"):
         width, height = WINDOW_SIZE
         command = [
-            "yad", f"--title={title}", f"--text=<span size='large'>{html.escape(title)}</span>",
-            "--no-buttons", "--center", f"--width={width}", f"--height={height}",
-            f"--timeout={max(1, int(ends_at - time.time()))}", "--timeout-indicator=bottom",
+            "yad",
+            f"--title={title}",
+            f"--text=<span size='large'>{html.escape(title)}</span>",
+            "--no-buttons",
+            "--center",
+            f"--width={width}",
+            f"--height={height}",
+            f"--timeout={max(1, int(ends_at - time.time()))}",
+            "--timeout-indicator=bottom",
         ]
     else:
         return WindowResult(

@@ -16,18 +16,32 @@ test = ["pytest"]
 [project.scripts]
 veskquest = "veskquest.cli:main"
 
-[tool.setuptools]
-packages = ["veskquest"]
+[tool.setuptools.packages.find]
+include = ["veskquest*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "veskquest.__version__" }
 
 [tool.pylint.design]
-# VeskquestApp is the menu controller (one public handler per menu entry), and
-# ClientSpec/ActiveProcess are plain data records.
-max-public-methods = 30
+# Launcher/Services take their collaborators explicitly (dependency injection),
+# and ClientSpec/Hook are plain data records.
+max-args = 10
 max-attributes = 12
 min-public-methods = 1
+
+[tool.pylint.similarities]
+# Two plain subprocess.run(..., timeout=10, check=False) calls aren't worth sharing.
+min-similarity-lines = 8
+
+[tool.pylint.format]
+max-line-length = 110
+
+[tool.black]
+line-length = 110
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

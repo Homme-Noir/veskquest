@@ -1,0 +1,58 @@
+"""Turning Discord's executable entries into safe paths inside the hook sandbox."""
+
+from __future__ import annotations
+
+from typing import Any, List, Mapping
+
+from .models import GameExecutable
+
+# Platforms whose executable entries arRPC can match on Linux.
+SUPPORTED_OS = frozenset({"win32", "linux", None})
+
+
+def sanitize_executable_path(exe_name: str) -> str:
+    """Normalize an executable path to a safe, lowercase relative path.
+
+    Directory components are kept, because arRPC matches on path suffixes
+    (``_retail_/wow.exe``), but anything that could escape the sandbox
+    (``..``, absolute paths) is dropped. Discord prefixes some names with
+    ``>``, which arRPC ignores too.
+
+    Raises:
+        ValueError: If nothing usable is left.
+    """
+    name = exe_name.strip().lstrip(">").replace("\\", "/")
+    parts = [part.strip() for part in name.split("/")]
+    parts = [part for part in parts if part and part not in {".", ".."} and "\0" not in part]
+    if not parts:
+        raise ValueError("Executable name is required and must be a valid filename.")
+    return "/".join(parts).lower()
+
+
+def extract_executables(app: Mapping[str, Any]) -> List[GameExecutable]:
+    """Usable executables from a Discord application entry, deduplicated.
+
+    Launchers and macOS-only entries are skipped because arRPC never
+    matches them on Linux.
+    """
+    executables: List[GameExecutable] = []
+    raw_list = app.get("executables")
+    if not isinstance(raw_list, list):
+        return executables
+
+    seen = set()
+    for item in raw_list:
+        if not isinstance(item, Mapping) or item.get("is_launcher"):
+            continue
+        if item.get("os") not in SUPPORTED_OS or not isinstance(item.get("name"), str):
+            continue
+        try:
+            path = sanitize_executable_path(item["name"])
+        except ValueError:
+            continue
+        arguments = item.get("arguments")
+        entry = GameExecutable(path, arguments if isinstance(arguments, str) else "")
+        if entry not in seen:
+            seen.add(entry)
+            executables.append(entry)
+    return executables

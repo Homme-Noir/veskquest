@@ -8,7 +8,7 @@ Inspired by **orbshacker**, **disactivity**, and **discord-fake-game-launcher**.
 
 ## How it works
 
-Vesktop and Equibop ship with **arRPC**, which checks running processes every 5 seconds and compares each one's path with Discord's detectable games database. Many entries include folders (for example `_retail_/wow.exe`). veskquest starts a tiny sleeping process from a copy of Python placed at that exact path, inside a private sandbox (`$XDG_RUNTIME_DIR/veskquest`). The copy matters: Vesktop's arRPC reads the command line, while Equibop's newer `arrpc-bun` reads the real binary path, and a copy satisfies both. Nothing is downloaded or injected, and Discord's files are never touched.
+Vesktop and Equibop ship with **arRPC**, which checks running processes every 5 seconds and compares each one's path with Discord's detectable games database. Many entries include folders (for example `_retail_/wow.exe`). veskquest starts a tiny sleeping process from a copy of Python placed at that exact path, inside a private sandbox (`$XDG_RUNTIME_DIR/veskquest/games`). The copy matters: Vesktop's arRPC reads the command line, while Equibop's newer `arrpc-bun` reads the real binary path, and a copy satisfies both. The sandbox also links Python's standard library, so the copy starts even when your Python is a relocatable build (uv, conda, pyenv). Nothing is downloaded or injected, and Discord's files are never touched.
 
 ---
 
@@ -98,6 +98,7 @@ Pasting needs `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
 * Clients only detect games in the copy of Discord's list built into them. veskquest reads that copy (Vesktop's `app.asar`, Equibop's `arrpc` binary), caches it in `~/.cache/veskquest/`, and warns about any game the client can't detect. Updating the client fixes most of those.
 * Stream quests still need a real screen share in a call; the window only gives you something titled after the game to share. Whether Discord counts it is up to Discord.
 * Discord's live games list (about 13 MB) is cached in `~/.cache/veskquest/` and refreshed daily. Recent games and settings are stored in `~/.config/veskquest/`.
+* The queue runner logs what it does to `$XDG_RUNTIME_DIR/veskquest-queue.log`. If a queued game can't start, it is skipped (the rest keep going) and the problem shows up in `--list` and the Now playing & queue screen.
 * veskquest never uses your Discord token or Discord's API. It can't see, accept, or complete quests for you (including video quests): that would mean automating your account, which Discord bans accounts for. Accept the quest in Vesktop, then start the matching game here.
 * Whether a quest counts progress from a detected game is decided by Discord. Progress is known to work in Vesktop with one game at a time: accept the quest first, keep your status Online (not Invisible), and don't restart the game partway through.
 
@@ -107,3 +108,26 @@ Pasting needs `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
 .venv/bin/pip install pytest
 .venv/bin/python -m pytest
 ```
+
+Optional checks: `pylint veskquest`, `mypy veskquest`, `black --check veskquest tests` (settings live in `pyproject.toml`).
+
+### Architecture
+
+Layers depend only on the layers below them:
+
+```
+veskquest/
+├── cli.py, __main__.py   entry point: parse arguments, run one command
+├── app.py                composition root: builds and wires every service
+├── ui/                   rich terminal UI (menu, rendering, prompts)
+├── services/             use cases, UI-free: finding games, launching, queue,
+│                         history, settings. They talk to the user only through
+│                         the Reporter and Decisions interfaces (services/ports.py)
+├── infra/                the outside world: /proc, hooks, Discord's API,
+│                         clipboard, clients, detection checks, stream window
+├── domain/               pure data and rules (matching, quest text, durations)
+├── paths.py              every file location, from the XDG variables
+└── errors.py             expected, user-facing errors
+```
+
+State files are written atomically and read defensively (`infra/jsonstore.py`): a corrupt or hand-edited file loses at most the bad record, never crashes veskquest. Text from outside (game names, clipboard) is never parsed as rich markup.

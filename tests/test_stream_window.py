@@ -1,4 +1,5 @@
 """Tests for placing the stream window out of the way."""
+
 # Test names describe the behavior; docstrings would only repeat them.
 # pylint: disable=missing-function-docstring
 
@@ -6,7 +7,7 @@ import subprocess
 
 import pytest
 
-from veskquest import stream_window
+from veskquest.infra import stream_window
 
 
 class FakeHyprctl:
