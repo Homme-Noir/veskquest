@@ -23,7 +23,15 @@ Ideas for making it work with Vesktop again, none of them done:
 1. **Ask Vesktop to support it.** The fix belongs in Vesktop: report detected games to Discord the way the desktop app does, so play quests count. Worth an issue on the Vesktop tracker.
 2. **Change Vesktop's user agent to look like the desktop app** (`Electron/` in the user agent). Some quest scripts say this unlocks quests that check for the desktop app. Unconfirmed for play quests, which also need the desktop app's game detection; it may still not count.
 3. **A Vencord plugin that sends quest heartbeats.** Technically possible, but it means automating your account through Discord's API, which Discord bans accounts for. veskquest deliberately never touches your account, so this is out of scope.
-4. **Run the official app minimized only while quests run** (what veskquest does now). It's the only option that is both reliable and allowed.
+4. **Run the official app minimized only while quests run** (what veskquest does now). It's the only option here that works reliably and never touches your account.
+
+## ⚠ Account risk: read this before using it
+
+Discord has been cracking down on quest automation since April 2026. veskquest never logs in, never reads your token and never calls Discord's API: it only starts a dummy process that Discord's own game detection sees. That is lower-risk than heartbeat scripts, but **faking a running game still goes against the spirit of Discord's terms, and no tool can promise your account is safe.** Use it on an account you're prepared to lose access to, and tell anyone you give the executable to the same thing.
+
+## Linux notes
+
+Discord's Quests FAQ says quest rewards can't be earned on Linux. In practice, with the **official Discord app on Arch (1.0.175, Dec 2026)**, play quests did progress with veskquest's plain hook (no Wine needed): EXODUS completed and Where Winds Meet progressed. Discord can change this at any time, so treat Linux as "works for now", and check the quest's progress bar a few minutes in.
 
 ---
 
