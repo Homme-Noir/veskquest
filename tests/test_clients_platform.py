@@ -5,7 +5,7 @@
 from veskquest import oscompat
 from veskquest.infra import clients
 from veskquest.infra.clients import CLIENTS, ClientStatus
-from veskquest.infra.hooks import STYLE_COPY, STYLE_WINE
+from veskquest.infra.hooks import STYLE_COPY
 from veskquest.infra.processes import ProcessInfo
 from veskquest.paths import AppPaths
 from veskquest.services import client_context
@@ -67,7 +67,7 @@ def test_windows_install_is_found_through_update_exe(monkeypatch, tmp_path):
 def test_hook_style_depends_on_os(monkeypatch, paths: AppPaths):
     context = ClientContext(paths)
     monkeypatch.setattr(client_context, "IS_LINUX", True)
-    assert context.hook_style("game.exe") == STYLE_WINE
+    assert context.hook_style("game.exe") == STYLE_COPY
     assert context.hook_style("bin/game", "linux") == STYLE_COPY
     monkeypatch.setattr(client_context, "IS_LINUX", False)
     assert context.hook_style("game.exe") == STYLE_COPY
