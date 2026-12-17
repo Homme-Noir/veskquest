@@ -25,6 +25,9 @@ class GameExecutable:
 
     path: str
     arguments: str = ""
+    # Discord's "os" for the entry ("win32", "linux"); "" when unknown.
+    # Not part of equality: the same path is the same executable.
+    os: str = field(default="", compare=False)
 
     def __str__(self) -> str:
         return f"{self.path} {self.arguments}" if self.arguments else self.path

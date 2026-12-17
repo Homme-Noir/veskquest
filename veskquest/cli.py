@@ -10,11 +10,11 @@ from typing import List, NoReturn, Optional
 
 from . import __version__
 from .app import Services, build_services
+from .domain.models import QueueItem
 from .errors import VeskquestError
-from .infra import clients
-from .infra.detection import DetectionMonitor
 from .infra.hooks import HookManager
 from .paths import AppPaths
+from .services.client_context import ClientContext
 from .services.clipboard_input import read_pasted
 from .services.ports import HeadlessDecisions
 from .services.queue import NO_NOTIFY_FLAG, RUNNER_FLAG, QuestQueue, QueueRunner
@@ -101,16 +101,21 @@ def run_queue(notify: bool) -> int:
     paths = AppPaths.from_env()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    QueueRunner(QuestQueue(paths), HookManager(paths.hook_sandbox, notify=notify)).run()
+    context = ClientContext(paths)
+
+    def style_for(item: QueueItem) -> str:
+        context.refresh()
+        return context.hook_style(item.path)
+
+    QueueRunner(QuestQueue(paths), HookManager(paths.hook_sandbox, notify=notify), style_for=style_for).run()
     return 0
 
 
 def check() -> int:
     """Report client readiness; exit code 0 when ready."""
-    statuses = clients.get_statuses()
-    best = clients.primary(statuses)
-    method = DetectionMonitor(statuses, AppPaths.from_env()).method
-    ui.display_client_status(statuses, best, method)
+    context = ClientContext(AppPaths.from_env())
+    best = context.client
+    ui.display_client_status(context.statuses, best, context.monitor.method, context.uses_native_detector)
     return 0 if best and best.ready else 1
 
 

@@ -219,7 +219,7 @@ class Menu:
         """Show client status; offer to start it, or restart it for detection checks."""
         ctx = self.s.clients
         ctx.refresh()
-        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method)
+        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method, ctx.uses_native_detector)
         status = ctx.client
         if not offer_launch or status is None or not status.install:
             return
@@ -230,7 +230,7 @@ class Menu:
             if not clients.launch(status, self.s.paths):
                 self.report.error(f"Couldn't start {name}.")
                 return
-        elif ctx.monitor.method is None and status.install == "native":
+        elif ctx.monitor.method is None and status.install == "native" and not ctx.uses_native_detector:
             self.report.hint(
                 f"veskquest can confirm detection if it starts {name} itself (it reads arRPC's log)."
             )
@@ -246,7 +246,7 @@ class Menu:
             clients.wait_for_start(status.spec)
             time.sleep(2)  # give arRPC a moment to come up
         ctx.refresh()
-        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method)
+        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method, ctx.uses_native_detector)
 
     def handle_duration(self) -> None:
         """Change (and remember) the default duration for new hooks."""

@@ -151,6 +151,7 @@ def display_client_status(
     statuses: List[ClientStatus],
     selected: Optional[ClientStatus],
     detection_method: Optional[str],
+    native_detector: bool = False,
 ) -> None:
     """Every supported client found, and how detection is checked."""
     if not statuses:
@@ -176,8 +177,14 @@ def display_client_status(
     if selected:
         for issue in selected.problems():
             console.print(plain(f"! {issue}", "yellow"))
+    if native_detector:
+        console.print(
+            plain("Game detection: Vesktop's native detector (Windows games run as Wine-style hooks).", "dim")
+        )
     if detection_method:
         console.print(plain(f"✓ Detection check: on ({detection_method}).", "green"))
+    elif native_detector:
+        console.print(plain("Detection check: off. Install Node.js (pacman -S nodejs) to turn it on.", "dim"))
     else:
         console.print("[dim]Detection check: off (veskquest can't see what arRPC detected).[/dim]")
 

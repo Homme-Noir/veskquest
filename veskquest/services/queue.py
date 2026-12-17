@@ -24,7 +24,7 @@ from typing import Callable, Iterator, List, Optional
 
 from ..domain.models import QueueItem
 from ..errors import HookError
-from ..infra.hooks import HookManager, spawn_self
+from ..infra.hooks import STYLE_COPY, HookManager, spawn_self
 from ..infra.jsonstore import locked, read_json, write_json_atomic
 from ..infra.procfs import read_argv
 from ..paths import AppPaths
@@ -153,10 +153,18 @@ class QuestQueue:
 class QueueRunner:
     """The body of the background runner process."""
 
-    def __init__(self, queue: QuestQueue, hooks: HookManager, poll_seconds: float = 1.0) -> None:
+    def __init__(
+        self,
+        queue: QuestQueue,
+        hooks: HookManager,
+        poll_seconds: float = 1.0,
+        style_for: Callable[[QueueItem], str] = lambda item: STYLE_COPY,
+    ) -> None:
         self.queue = queue
         self.hooks = hooks
         self.poll_seconds = poll_seconds
+        # Decided per game when it starts, so a client switch mid-queue is picked up.
+        self.style_for = style_for
 
     # --- bookkeeping ------------------------------------------------------
 
@@ -232,11 +240,14 @@ class QueueRunner:
     def _play(self, item: QueueItem) -> None:
         """Run one item's hook until it ends; problems are logged, not raised."""
         try:
-            hook = self.hooks.start(item.name, item.path, item.duration_minutes * 60, item.arguments)
+            style = self.style_for(item)
+            hook = self.hooks.start(
+                item.name, item.path, item.duration_minutes * 60, item.arguments, style=style
+            )
         except (HookError, ValueError, OSError) as err:
             self._report_error(f"couldn't start '{item.name}': {err}")
             return
-        self.log(f"started '{item.name}' ({item.path}, {item.duration_minutes} min)")
+        self.log(f"started '{item.name}' ({item.path}, {item.duration_minutes} min, {style} hook)")
         while hook.is_running:
             time.sleep(self.poll_seconds)
         self.hooks.prune_finished()

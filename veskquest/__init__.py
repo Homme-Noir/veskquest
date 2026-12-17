@@ -8,4 +8,4 @@ Package layout (dependencies point downwards only):
 * ``domain``          - pure data and rules, no I/O.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"

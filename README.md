@@ -10,6 +10,8 @@ Inspired by **orbshacker**, **disactivity**, and **discord-fake-game-launcher**.
 
 Vesktop and Equibop ship with **arRPC**, which checks running processes every 5 seconds and compares each one's path with Discord's detectable games database. Many entries include folders (for example `_retail_/wow.exe`). veskquest starts a tiny sleeping process from a copy of Python placed at that exact path, inside a private sandbox (`$XDG_RUNTIME_DIR/veskquest/games`). The copy matters: Vesktop's arRPC reads the command line, while Equibop's newer `arrpc-bun` reads the real binary path, and a copy satisfies both. The sandbox also links Python's standard library, so the copy starts even when your Python is a relocatable build (uv, conda, pyenv). Nothing is downloaded or injected, and Discord's files are never touched.
 
+**Vesktop 1.7 and newer** replaced arRPC with a native game detector that only matches Windows (`.exe`) entries for processes that look like Wine. veskquest notices this (by reading Vesktop's `app.asar`) and starts Windows games as Wine-style hooks: the copy is named `wine64-preloader` and its command line shows the Windows path (`C:\_retail_\wow.exe`). Linux games, Equibop and older Vesktop keep the plain style. If Node.js is installed (`pacman -S nodejs`), veskquest also asks Vesktop's own detector what it matched, so the ✓/✗ detection check works without restarting Vesktop.
+
 ---
 
 ## Requirements
@@ -19,7 +21,7 @@ Vesktop and Equibop ship with **arRPC**, which checks running processes every 5 
 * One of these Discord clients, installed natively (not as a Flatpak, whose sandbox hides outside processes):
   * **Vesktop** (Arch `vesktop` / `vesktop-bin`, `.deb`, `.rpm`, or AppImage). Turn on *Settings → Vesktop Settings → Rich Presence (arRPC)*.
   * **Equibop** (e.g. Arch `equibop-bin`). Keep its built-in arRPC server on.
-* Optional: `wl-clipboard` or `xclip` for pasting, `python-gobject` (or `yad`) for the stream window.
+* Optional: `wl-clipboard` or `xclip` for pasting, `python-gobject` (or `yad`) for the stream window, `nodejs` for detection checks with Vesktop 1.7+.
 
 Run `./run.sh --check` to confirm the setup.
 

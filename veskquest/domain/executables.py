@@ -29,6 +29,17 @@ def sanitize_executable_path(exe_name: str) -> str:
     return "/".join(parts).lower()
 
 
+def is_windows_executable(path: str, os_name: str = "") -> bool:
+    """Whether an entry describes a Windows program.
+
+    Uses Discord's ``os`` field when known; otherwise (history, queue,
+    names typed by hand) a ``.exe`` suffix decides.
+    """
+    if os_name in ("win32", "linux"):
+        return os_name == "win32"
+    return path.lower().endswith(".exe")
+
+
 def extract_executables(app: Mapping[str, Any]) -> List[GameExecutable]:
     """Usable executables from a Discord application entry, deduplicated.
 
@@ -51,7 +62,9 @@ def extract_executables(app: Mapping[str, Any]) -> List[GameExecutable]:
         except ValueError:
             continue
         arguments = item.get("arguments")
-        entry = GameExecutable(path, arguments if isinstance(arguments, str) else "")
+        raw_os = item.get("os")
+        os_name = raw_os if isinstance(raw_os, str) else ""
+        entry = GameExecutable(path, arguments if isinstance(arguments, str) else "", os_name)
         if entry not in seen:
             seen.add(entry)
             executables.append(entry)

@@ -17,7 +17,7 @@ from .ports import BOTH, QUEUE, Decisions, Reporter
 from .queue import QuestQueue
 from .settings import Settings
 
-DETECTION_HINT = "arRPC scans every 5 seconds, so the game may take a moment to appear."
+DETECTION_HINT = "The client scans every 5 seconds, so the game may take a moment to appear."
 
 
 def format_remaining(seconds: int) -> str:
@@ -118,7 +118,8 @@ class Launcher:
 
     def _start(self, target: Target, exe: GameExecutable, minutes: int) -> Optional[Hook]:
         try:
-            hook = self.hooks.start(target.name, exe.path, minutes * 60, exe.arguments)
+            style = self.clients.hook_style(exe.path, exe.os)
+            hook = self.hooks.start(target.name, exe.path, minutes * 60, exe.arguments, style=style)
         except (HookError, ValueError) as err:
             self.reporter.error(f"Couldn't start the hook: {err}")
             return None
@@ -135,15 +136,17 @@ class Launcher:
         monitor = self.clients.monitor
         if monitor.method is None:
             self.reporter.hint(DETECTION_HINT)
-            if self.clients.is_vesktop:
+            if self.clients.uses_native_detector:
+                self.reporter.hint("Install Node.js (pacman -S nodejs) to let veskquest confirm detection.")
+            elif self.clients.is_vesktop:
                 self.reporter.hint("To confirm detection, let veskquest start Vesktop (menu option 7).")
             return None
-        with self.reporter.busy("Waiting for arRPC to detect it..."):
+        with self.reporter.busy(f"Waiting for {self.clients.name} to detect it..."):
             detected = monitor.wait_for(hook)
         if detected:
-            self.reporter.success(f"arRPC detected '{hook.name}'; it should show as playing.")
+            self.reporter.success(f"{self.clients.name} detected '{hook.name}'; it should show as playing.")
         elif detected is False:
-            self.reporter.warn(f"arRPC hasn't detected '{hook.executable}'.")
+            self.reporter.warn(f"{self.clients.name} hasn't detected '{hook.executable}'.")
         return detected
 
     def launch(self, target: Target, stream: bool = False, confirm: bool = True) -> Optional[Hook]:

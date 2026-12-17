@@ -20,10 +20,22 @@ The sandbox therefore holds ``lib/pythonX.Y`` -> the real stdlib, which
 the search finds first. Game files live under ``games/`` so a game path
 can never land inside that link.
 
+Two hook styles
+---------------
+* ``copy``: the interpreter copy sits at the game's path, as above. Used for
+  Linux games and for clients running arRPC (Equibop, Vesktop before 1.7).
+* ``wine``: Vesktop 1.7 replaced arRPC with a native detector that matches
+  Windows (``win32``) entries only for processes that look like Wine: the
+  binary must be named ``wine64-preloader`` and argv[0] holds the Windows
+  path (``C:\\_retail_\\wow.exe``). Such hooks live at
+  ``games/<path>.wine/wine64-preloader``.
+
 Finding hooks again
 -------------------
 Each hook carries its end time and game name in its own command line, so
 background hooks (and the queue's) can be rediscovered by any later run.
+Hooks are recognized by their real binary (``/proc/<pid>/exe``), which
+works for both styles.
 """
 
 from __future__ import annotations
@@ -44,9 +56,13 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..domain.executables import sanitize_executable_path
 from ..errors import HookError
-from .procfs import iter_pids, read_argv
+from .procfs import iter_pids, read_argv, read_exe
 
 DUMMY_FLAGS = ["-I", "-S", "-c"]
+# Wine-style hooks have a Windows path as argv[0], so Python can't find itself
+# from it; they get PYTHONHOME instead, which -I would ignore. -s skips user
+# site-packages, and the cleaned environment plus cwd keep imports predictable.
+WINE_FLAGS = ["-S", "-s", "-c"]
 DUMMY_BODY = """
 import time, subprocess
 time.sleep(max(0, E - time.time()))
@@ -55,6 +71,9 @@ if Q:
                     "Quest timer finished", N + " ran for its full time."], check=False)
 """
 GAMES_SUBDIR = "games"
+STYLE_COPY, STYLE_WINE = "copy", "wine"
+WINE_LOADER = "wine64-preloader"
+WINE_SUFFIX = ".wine"
 # How long a fresh hook must survive before it counts as started.
 STARTUP_GRACE_SECONDS = 0.3
 # Files younger than this are never swept: another process may be about to run them.
@@ -92,6 +111,7 @@ class Hook:
     pid: int
     ends_at: float
     hook_path: str
+    style: str = STYLE_COPY
     # Set for hooks started by this process; None for hooks found from other runs.
     process: Optional["subprocess.Popen[bytes]"] = field(default=None, repr=False)
 
@@ -110,8 +130,16 @@ class Hook:
         """Whether the hook is still alive (PID reuse is ruled out by its path)."""
         if self.process is not None:
             return self.process.poll() is None
+        exe = read_exe(self.pid)
+        if exe is not None:
+            return exe in {self.hook_path, os.path.realpath(self.hook_path)}
         argv = read_argv(self.pid)
         return bool(argv) and argv[0] == self.hook_path
+
+
+def windows_argv0(exe_name: str) -> str:
+    """argv[0] a Wine process would show for ``exe_name``."""
+    return "C:\\" + exe_name.replace("/", "\\")
 
 
 def _stdlib_dir() -> Path:
@@ -162,13 +190,22 @@ class HookManager:
         probe.parent.mkdir(exist_ok=True)
         self._copy_interpreter(probe)
         try:
-            result = subprocess.run(
-                [str(probe), "-I", "-S", "-c", "import subprocess, time"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
+            for argv0, flags, env in (
+                (str(probe), DUMMY_FLAGS, None),
+                (windows_argv0("veskquest-probe.exe"), WINE_FLAGS, self._wine_env()),
+            ):
+                result = subprocess.run(
+                    [argv0, *flags, "import subprocess, time"],
+                    executable=str(probe),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                    env=env,
+                    cwd=str(self.sandbox),
+                )
+                if result.returncode != 0:
+                    break
         except (OSError, subprocess.TimeoutExpired) as err:
             raise HookError(f"A copy of Python can't run in {self.sandbox}: {err}") from err
         finally:
@@ -184,6 +221,12 @@ class HookManager:
                 "(rm -rf .venv && ./run.sh)."
             )
         self._runtime_ready = True
+
+    def _wine_env(self) -> Dict[str, str]:
+        """Environment for wine-style hooks: no inherited PYTHON* settings, home = sandbox."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+        env["PYTHONHOME"] = str(self.sandbox)
+        return env
 
     def _copy_interpreter(self, destination: Path) -> None:
         if destination.is_symlink() or destination.is_file():
@@ -203,9 +246,12 @@ class HookManager:
         top = exe_name.split("/", 1)[0]
         return top in {GAMES_SUBDIR, ".probe", self._runtime_link().relative_to(self.sandbox).parts[0]}
 
-    def _hook_file(self, exe_name: str) -> Path:
-        """Sandbox path for a sanitized executable, refusing any escape."""
-        path = self.games_dir / exe_name
+    def _hook_file(self, exe_name: str, style: str = STYLE_COPY) -> Path:
+        """Sandbox path of the hook binary for a sanitized executable, refusing any escape."""
+        if style == STYLE_WINE:
+            path = self.games_dir / (exe_name + WINE_SUFFIX) / WINE_LOADER
+        else:
+            path = self.games_dir / exe_name
         if not self._contained(self.games_dir, path):
             raise HookError(f"Refusing to place a hook outside the sandbox: {exe_name}")
         return path
@@ -218,14 +264,18 @@ class HookManager:
         exe_name: str,
         duration_seconds: int = 1800,
         arguments: str = "",
+        style: str = STYLE_COPY,
     ) -> Hook:
         """Start a hook that looks like ``exe_name`` for ``duration_seconds``.
 
         Raises:
-            ValueError: For an empty executable name or a non-positive duration.
+            ValueError: For an empty executable name, a non-positive duration
+                or an unknown style.
             HookError: If the hook couldn't be created or exited at once.
         """
         exe_name = sanitize_executable_path(exe_name)
+        if style not in (STYLE_COPY, STYLE_WINE):
+            raise ValueError(f"Unknown hook style: {style!r}")
         if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
             raise ValueError("Duration must be a whole number of seconds.")
         if duration_seconds <= 0:
@@ -240,7 +290,7 @@ class HookManager:
         if exe_name in self.active:
             self.stop(exe_name)
 
-        target_file = self._hook_file(exe_name)
+        target_file = self._hook_file(exe_name, style)
         try:
             target_file.parent.mkdir(parents=True, exist_ok=True)
             self._copy_interpreter(target_file)
@@ -252,8 +302,13 @@ class HookManager:
         code = build_dummy_code(game_name, ends_at, self.notifier)
         try:
             # The hook must outlive this call; pylint wants a `with` otherwise.
+            wine = style == STYLE_WINE
+            argv0 = windows_argv0(exe_name) if wine else str(target_file)
             proc = subprocess.Popen(  # pylint: disable=consider-using-with
-                [str(target_file), *DUMMY_FLAGS, code, *extra_args],
+                [argv0, *(WINE_FLAGS if wine else DUMMY_FLAGS), code, *extra_args],
+                executable=str(target_file),
+                env=self._wine_env() if wine else None,
+                cwd=str(self.sandbox),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -263,7 +318,7 @@ class HookManager:
             self._remove_hook_file(exe_name)
             raise HookError(f"Couldn't start the hook {target_file}: {err}") from err
 
-        hook = Hook(game_name, exe_name, proc.pid, ends_at, str(target_file), proc)
+        hook = Hook(game_name, exe_name, proc.pid, ends_at, str(target_file), style=style, process=proc)
         self._check_started(hook)
         self.active[exe_name] = hook
         return hook
@@ -282,21 +337,34 @@ class HookManager:
 
     def _parse_hook_argv(self, pid: int, argv: Sequence[str]) -> Optional[Hook]:
         """A Hook for ``argv`` if it is one of this sandbox's hooks."""
-        if len(argv) < 5 or list(argv[1:4]) != DUMMY_FLAGS:
-            return None
-        for root in (self.games_dir, self.sandbox):  # sandbox: hooks from veskquest <= 1.0
-            prefix = str(root) + os.sep
-            if argv[0].startswith(prefix):
-                exe_name = argv[0][len(prefix) :]
-                break
-        else:
-            return None
-        if root == self.sandbox and self._reserved(exe_name):
+        if len(argv) < 5 or list(argv[1:4]) not in (DUMMY_FLAGS, WINE_FLAGS):
             return None
         parsed = parse_dummy_code(argv[4])
         if parsed is None:
             return None
-        return Hook(parsed[1], exe_name, pid, parsed[0], argv[0])
+        located = self._locate(pid, argv[0])
+        if located is None:
+            return None
+        exe_name, hook_path, style = located
+        return Hook(parsed[1], exe_name, pid, parsed[0], hook_path, style=style)
+
+    def _locate(self, pid: int, argv0: str) -> Optional[Tuple[str, str, str]]:
+        """(executable name, hook binary, style) of a process if it runs from this sandbox."""
+        exe = read_exe(pid)
+        games_prefixes = {str(self.games_dir) + os.sep, str(self.games_dir.resolve()) + os.sep}
+        if exe and Path(exe).name == WINE_LOADER and Path(exe).parent.name.endswith(WINE_SUFFIX):
+            for prefix in games_prefixes:
+                if exe.startswith(prefix):
+                    folder = str(Path(exe).parent)[len(prefix) :]
+                    return folder[: -len(WINE_SUFFIX)], exe, STYLE_WINE
+        for root in (self.games_dir, self.sandbox):  # sandbox: hooks from veskquest <= 1.0
+            prefix = str(root) + os.sep
+            if argv0.startswith(prefix):
+                exe_name = argv0[len(prefix) :]
+                if root == self.sandbox and self._reserved(exe_name):
+                    return None
+                return exe_name, argv0, STYLE_COPY
+        return None
 
     def discover(self) -> List[Hook]:
         """Adopt hooks still running from other runs.
@@ -326,23 +394,29 @@ class HookManager:
 
     def _remove_hook_file(self, exe_name: str) -> None:
         """Delete a hook file and any parent directories it leaves empty."""
-        roots = [self.games_dir]
+        candidates = [
+            (self.games_dir, self.games_dir / (exe_name + WINE_SUFFIX) / WINE_LOADER),
+            (self.games_dir, self.games_dir / exe_name),
+        ]
         if not self._reserved(exe_name):
-            roots.append(self.sandbox)  # hooks from veskquest <= 1.0
-        for root in roots:
-            hook_file = root / exe_name
+            candidates.append((self.sandbox, self.sandbox / exe_name))  # veskquest <= 1.0
+        for root, hook_file in candidates:
             if not self._contained(root, hook_file):
                 continue
             if hook_file.is_symlink() or hook_file.is_file():
                 hook_file.unlink()
-                parent = hook_file.parent
-                while parent != root and root in parent.parents:
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
-                    parent = parent.parent
-                return
+                self._prune_empty_dirs(root, hook_file.parent)
+
+    @staticmethod
+    def _prune_empty_dirs(root: Path, start: Path) -> None:
+        """Remove ``start`` and its parents up to ``root`` while they are empty."""
+        parent = start
+        while parent != root and root in parent.parents:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
 
     def prune_finished(self) -> List[Hook]:
         """Forget hooks that exited on their own and clean up after them.
@@ -366,7 +440,12 @@ class HookManager:
         if not self.games_dir.is_dir():
             return 0
         in_use = {hook.hook_path for hook in self.active.values()}
-        in_use.update(argv[0] for argv in map(read_argv, iter_pids()) if argv)
+        for pid in iter_pids():
+            argv, exe = read_argv(pid), read_exe(pid)
+            if argv:
+                in_use.add(argv[0])
+            if exe:
+                in_use.add(exe)
         removed = 0
         now = time.time()
         for path in sorted(self.games_dir.rglob("*"), reverse=True):

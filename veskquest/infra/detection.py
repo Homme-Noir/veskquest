@@ -1,23 +1,33 @@
-"""Checking what arRPC actually detected, and which games it can detect at all.
+"""Checking what the client actually detected, and which games it can detect at all.
 
-Detection can be confirmed two ways:
+Detection can be confirmed three ways:
 
+* **Vesktop's own detector** (Vesktop 1.7+): Vesktop replaced arRPC with a
+  native module (``game-detection-<arch>.node`` inside ``app.asar``). veskquest
+  extracts a copy, loads it in Node with Vesktop's games list, and asks which
+  processes it matches. Needs ``node``; changes nothing in Discord.
 * **State file** (Equibop / arrpc-bun) lists every detected activity with
   its PID. Works without restarting anything.
-* **Log** (Vesktop): arRPC prints ``detected game! <name>`` to the client's
-  standard output, which veskquest can only read when it started the client.
+* **Log** (Vesktop before 1.7): arRPC prints ``detected game! <name>`` to the
+  client's standard output, which veskquest can only read when it started
+  the client.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import platform
 import re
+import shutil
+import struct
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ..paths import AppPaths
 from .clients import ClientStatus
@@ -63,6 +73,137 @@ class _LogFollower:
         return self.games
 
 
+# --- Vesktop 1.7+ native detector ------------------------------------------------
+
+NODE_PROBE = r"""
+const fs = require("fs");
+const detector = require(process.argv[1]);
+detector.setDetectableDatabase(JSON.parse(fs.readFileSync(process.argv[2], "utf8")));
+Promise.resolve(detector.getRunningGames()).then(games => {
+    process.stdout.write(JSON.stringify(games.map(g => ({ pid: g.pid, id: g.id, name: g.name }))));
+});
+"""
+ARCH_NAMES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def read_asar_index(asar: Path) -> Optional[Dict[str, Any]]:
+    """The JSON file index at the start of an Electron ``.asar`` archive."""
+    try:
+        with open(asar, "rb") as handle:
+            head = handle.read(16)
+            json_size = struct.unpack("<I", head[12:16])[0]
+            index = json.loads(handle.read(json_size))
+    except (OSError, ValueError, struct.error):
+        return None
+    return index if isinstance(index, dict) else None
+
+
+def extract_asar_file(asar: Path, parts: List[str], destination: Path) -> bool:
+    """Copy one packed file out of ``asar``. Returns False if it isn't there."""
+    index = read_asar_index(asar)
+    entry: Any = index
+    for part in parts:
+        if not isinstance(entry, dict) or part not in entry.get("files", {}):
+            return False
+        entry = entry["files"][part]
+    if not isinstance(entry, dict) or "offset" not in entry or entry.get("unpacked"):
+        return False
+    try:
+        with open(asar, "rb") as handle:
+            header_size = struct.unpack("<I", handle.read(8)[4:8])[0]
+            handle.seek(8 + header_size + int(entry["offset"]))
+            data = handle.read(int(entry["size"]))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        tmp = destination.with_name(destination.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, destination)
+    except (OSError, ValueError, struct.error):
+        return False
+    return True
+
+
+@dataclass
+class NativeGameDetector:
+    """Vesktop's native game detector, run outside Vesktop to see what it matches."""
+
+    asar: Path
+    database: Path
+    cache_dir: Path
+    node: Optional[str] = None
+    _module: Optional[Path] = field(default=None, repr=False)
+    _cached_at: float = field(default=0.0, repr=False)
+    _cached: Optional[Set[int]] = field(default=None, repr=False)
+
+    CACHE_SECONDS = 1.5
+
+    @staticmethod
+    def module_parts() -> List[str]:
+        """Location of the detector for this CPU inside ``app.asar``."""
+        arch = ARCH_NAMES.get(platform.machine().lower(), platform.machine().lower())
+        return ["static", "dist", f"game-detection-{arch}.node"]
+
+    @classmethod
+    def for_asar(
+        cls, asar: Optional[Path], config_dir: Path, cache_dir: Path
+    ) -> Optional["NativeGameDetector"]:
+        """The detector if this client ships one, else None (it uses arRPC)."""
+        if asar is None or not asar.is_file():
+            return None
+        index = read_asar_index(asar)
+        entry: Any = index
+        for part in cls.module_parts():
+            entry = entry.get("files", {}).get(part) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            return None
+        database = config_dir / "sessionData" / "arrpc-detectable-db.json"
+        return cls(asar, database, cache_dir, shutil.which("node"))
+
+    @property
+    def can_check(self) -> bool:
+        """Whether detection can be confirmed (needs Node and Vesktop's games list)."""
+        return self.node is not None and self.database.is_file()
+
+    def _module_path(self) -> Optional[Path]:
+        if self._module is not None and self._module.is_file():
+            return self._module
+        try:
+            stat = self.asar.stat()
+        except OSError:
+            return None
+        name = f"game-detection-{stat.st_size}-{stat.st_mtime_ns}.node"
+        module = self.cache_dir / name
+        if not module.is_file() and not extract_asar_file(self.asar, self.module_parts(), module):
+            return None
+        self._module = module
+        return module
+
+    def detected_pids(self) -> Optional[Set[int]]:
+        """PIDs the detector currently matches to a game, or None if it can't be asked."""
+        if not self.can_check:
+            return None
+        if self._cached is not None and time.time() - self._cached_at < self.CACHE_SECONDS:
+            return self._cached
+        module = self._module_path()
+        if module is None or self.node is None:
+            return None
+        try:
+            result = subprocess.run(
+                [self.node, "-e", NODE_PROBE, str(module), str(self.database)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            games = json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            games = None
+        if not isinstance(games, list):
+            return None
+        self._cached = {g["pid"] for g in games if isinstance(g, dict) and isinstance(g.get("pid"), int)}
+        self._cached_at = time.time()
+        return self._cached
+
+
 class DetectionMonitor:
     """Tells whether arRPC has picked up a hook."""
 
@@ -78,6 +219,7 @@ class DetectionMonitor:
         self.statuses = statuses
         self.paths = paths
         self.state_dir = state_dir
+        self.native: Optional[NativeGameDetector] = None
         self._followers: Dict[Path, _LogFollower] = {}
 
     # --- state files (arrpc-bun) -----------------------------------------
@@ -142,6 +284,8 @@ class DetectionMonitor:
     @property
     def method(self) -> Optional[str]:
         """How detection is being checked, or None when it can't be."""
+        if self.native is not None and self.native.can_check:
+            return "Vesktop's game detector"
         if self._state_files():
             return "arRPC state file"
         if self._active_logs():
@@ -150,6 +294,10 @@ class DetectionMonitor:
 
     def is_detected(self, hook: Hook) -> Optional[bool]:
         """True/False when known, None when detection can't be checked."""
+        if self.native is not None and self.native.can_check:
+            native = self.native.detected_pids()
+            if native is not None:
+                return hook.pid in native
         pids = self._state_pids()
         if pids is not None and hook.pid in pids:
             return True
@@ -224,16 +372,40 @@ class BundledDatabase:
             data = self.path.read_bytes()
         except OSError:
             return
-        self._executables = {
-            m.decode(errors="replace").lower().replace("\\\\", "/").lstrip(">")
-            for m in self.EXE_PATTERN.findall(data)
-        }
-        self._app_ids = {m.decode() for m in self.ID_PATTERN.findall(data)}
+        if self.path.suffix == ".json":
+            self._load_json(data)
+        else:
+            self._executables = {
+                m.decode(errors="replace").lower().replace("\\\\", "/").lstrip(">")
+                for m in self.EXE_PATTERN.findall(data)
+            }
+            self._app_ids = {m.decode() for m in self.ID_PATTERN.findall(data)}
+        if self._executables is None or self._app_ids is None:
+            return
         write_json_atomic(
             cache_file,
             {"executables": sorted(self._executables), "ids": sorted(self._app_ids)},
             indent=None,
         )
+
+    def _load_json(self, data: bytes) -> None:
+        """Read a plain JSON copy of Discord's list (what Vesktop 1.7+ keeps)."""
+        try:
+            apps = json.loads(data)
+        except ValueError:
+            return
+        if not isinstance(apps, list):
+            return
+        exes: Set[str] = set()
+        ids: Set[str] = set()
+        for app in apps:
+            if not isinstance(app, dict):
+                continue
+            ids.add(str(app.get("id")))
+            for exe in app.get("executables") or []:
+                if isinstance(exe, dict) and isinstance(exe.get("name"), str):
+                    exes.add(exe["name"].lower().replace("\\", "/").lstrip(">"))
+        self._executables, self._app_ids = exes, ids
 
     def knows_executable(self, exe_path: str) -> Optional[bool]:
         """Whether arRPC can match this executable path (None if unknown)."""
