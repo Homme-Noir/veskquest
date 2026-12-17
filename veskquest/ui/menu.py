@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..app import Services
@@ -66,8 +65,6 @@ class Menu:
             else:
                 # The executable tells apart entries with the same name.
                 parts.append((f" {exes[0].path}", "dim"))
-                if self.s.finder.can_detect(app) is False:
-                    parts.append((f" ({self.s.clients.name} can't detect this one)", "dim red"))
             ui.console.print(ui.line(*parts))
         answer = ui.ask("Select game number (or press Enter to cancel):")
         if not answer.isdigit():
@@ -83,9 +80,8 @@ class Menu:
             return ranked[0], []
         ui.console.print("[cyan]Multiple executables available:[/cyan]")
         for idx, exe in enumerate(ranked, start=1):
-            note = " (not detectable)" if self.s.finder.can_detect_exe(exe) is False else ""
             default = " (default)" if idx == 1 else ""
-            ui.console.print(ui.line(f"  [{idx}] {exe}", (note, "dim red"), (default, "green")))
+            ui.console.print(ui.line(f"  [{idx}] {exe}", (default, "green")))
         answer = ui.ask("Select binary index (Enter for default):")
         if answer.isdigit() and 1 <= int(answer) <= len(ranked):
             return ranked[int(answer) - 1], []  # respect an explicit choice
@@ -169,9 +165,7 @@ class Menu:
         self.s.clients.refresh()
         playing = list(self.s.hooks.active.values())
         state = self.s.queue.state()
-        ui.display_now_playing(
-            playing, state, self.s.clients.monitor.is_detected, self.s.queue.last_log_lines(3)
-        )
+        ui.display_now_playing(playing, state, self.s.queue.last_log_lines(3))
 
         choice = ui.ask(
             "s = stop the current game, a = queue by search, p = queue from clipboard, "
@@ -216,37 +210,24 @@ class Menu:
             self.report.error(f"{exe} isn't running.")
 
     def handle_clients(self, offer_launch: bool = True) -> None:
-        """Show client status; offer to start it, or restart it for detection checks."""
+        """Show Discord's status and offer to start it."""
         ctx = self.s.clients
         ctx.refresh()
-        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method, ctx.uses_native_detector)
+        ui.display_client_status(ctx.statuses, ctx.client, ctx.unsupported_running)
         status = ctx.client
-        if not offer_launch or status is None or not status.install:
+        if not offer_launch or status is None or not status.install or status.running:
             return
         name = status.spec.name
-        if not status.running:
-            if not ui.confirm(f"Launch {name} now?", default=True):
-                return
-            if not clients.launch(status, self.s.paths):
-                self.report.error(f"Couldn't start {name}.")
-                return
-        elif ctx.monitor.method is None and status.install == "native" and not ctx.uses_native_detector:
-            self.report.hint(
-                f"veskquest can confirm detection if it starts {name} itself (it reads arRPC's log)."
-            )
-            if not ui.confirm(f"Restart {name} through veskquest now?"):
-                return
-            with self.report.busy(f"Closing {name}..."):
-                if not clients.restart(status, self.s.paths):
-                    self.report.error(f"{name} didn't close; try quitting it yourself.")
-                    return
-        else:
+        if not ui.confirm(f"Launch {name} now?", default=True):
+            return
+        if not clients.launch(status):
+            self.report.error(f"Couldn't start {name}.")
             return
         with self.report.busy(f"Waiting for {name} to start..."):
             clients.wait_for_start(status.spec)
-            time.sleep(2)  # give arRPC a moment to come up
         ctx.refresh()
-        ui.display_client_status(ctx.statuses, ctx.client, ctx.monitor.method, ctx.uses_native_detector)
+        ui.display_client_status(ctx.statuses, ctx.client, ctx.unsupported_running)
+        self.report.hint("Log in if Discord asks you to; quests only progress while you're signed in.")
 
     def handle_duration(self) -> None:
         """Change (and remember) the default duration for new hooks."""

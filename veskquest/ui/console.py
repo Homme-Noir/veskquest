@@ -10,7 +10,7 @@ alone isn't enough, since rich still eats the backslash in ``a\\[b``.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Iterator, List, Optional, Sequence, Tuple, Union
 
 from rich.console import Console, RenderableType
 from rich.panel import Panel
@@ -44,7 +44,7 @@ BANNER = r"""
  \ \ / / __/ __| |/ / _ \| | | | __/ __|_   _|
   \ V /| _|\__ \ ' < (_) | |_| | _|\__ \ | |
    \_/ |___|___/_|\_\__\_\\___/|___|___/ |_|
-        Linux Vesktop Quest Engine
+        Discord Quest helper for Linux and Windows
 """
 
 
@@ -135,7 +135,7 @@ def print_menu(running: int = 0, queued: int = 0, duration_minutes: int = 30) ->
     table.add_row("4", "Manual Spoof (Direct Executable Name)")
     table.add_row("5", f"Now Playing & Queue{counts_note}")
     table.add_row("6", f"Set Default Duration [dim](now {duration_minutes} min)[/dim]")
-    table.add_row("7", "Discord Client Status / Launch [dim](Vesktop, Equibop)[/dim]")
+    table.add_row("7", "Discord Status / Launch")
     table.add_row("s", "Stream Quest Helper [dim](game + window to screen-share)[/dim]")
     table.add_row("0", "Exit [dim](option to keep hooks running)[/dim]")
     console.print(table)
@@ -150,50 +150,41 @@ def _yes_no(value: object, good: str = "yes", bad: str = "no") -> str:
 def display_client_status(
     statuses: List[ClientStatus],
     selected: Optional[ClientStatus],
-    detection_method: Optional[str],
-    native_detector: bool = False,
+    unsupported_running: Sequence[str] = (),
 ) -> None:
-    """Every supported client found, and how detection is checked."""
+    """Every Discord build found, and anything that would stop quests progressing."""
+    if unsupported_running:
+        console.print(
+            plain(
+                f"! {', '.join(unsupported_running)} is running, but only the official Discord app "
+                "makes quest progress. Keep the Discord app open while quests run.",
+                "yellow",
+            )
+        )
     if not statuses:
         console.print(
-            "[red]No supported Discord client found. Install Vesktop or Equibop "
-            "(native package, not Flatpak).[/red]"
+            plain(
+                "The Discord desktop app wasn't found. Install it from https://discord.com/download "
+                "(Arch: sudo pacman -S discord).",
+                "red",
+            )
         )
         return
-    table = Table(title="[bold green]Discord Clients[/bold green]")
-    for column in ("Client", "Installed", "Running", "Rich Presence (arRPC)"):
-        table.add_column(column, style="bold" if column == "Client" else None)
+    table = Table(title="[bold green]Discord[/bold green]")
+    for column in ("App", "Installed", "Running"):
+        table.add_column(column, style="bold" if column == "App" else None)
     for status in statuses:
         name = line(status.spec.name, (" ◀" if status is selected else "", "cyan"))
-        table.add_row(
-            name,
-            _yes_no(status.install, good=str(status.install)),
-            _yes_no(status.running),
-            _yes_no(status.rich_presence, "enabled", "disabled"),
-        )
+        table.add_row(name, _yes_no(status.install, good=str(status.install)), _yes_no(status.running))
     console.print(table)
     if selected and selected.ready:
-        console.print(plain(f"✓ Ready: spoofed games will show up in {selected.spec.name}.", "green"))
+        console.print(plain(f"✓ Ready: games started now will show up in {selected.spec.name}.", "green"))
     if selected:
         for issue in selected.problems():
             console.print(plain(f"! {issue}", "yellow"))
-    if native_detector:
-        console.print(
-            plain("Game detection: Vesktop's native detector (Windows games run as Wine-style hooks).", "dim")
-        )
-    if detection_method:
-        console.print(plain(f"✓ Detection check: on ({detection_method}).", "green"))
-    elif native_detector:
-        console.print(plain("Detection check: off. Install Node.js (pacman -S nodejs) to turn it on.", "dim"))
-    else:
-        console.print("[dim]Detection check: off (veskquest can't see what arRPC detected).[/dim]")
 
 
-def _detected_cell(value: Optional[bool]) -> str:
-    return {True: "[green]✓[/green]", False: "[red]✗[/red]"}.get(value, "[dim]?[/dim]")  # type: ignore[arg-type]
-
-
-def _hook_row(hook: Hook, queue_path: Optional[str], detected: Optional[str]) -> List[RenderableType]:
+def _hook_row(hook: Hook, queue_path: Optional[str]) -> List[RenderableType]:
     if hook.executable == queue_path:
         source = "from queue"
     else:
@@ -205,10 +196,10 @@ def _hook_row(hook: Hook, queue_path: Optional[str], detected: Optional[str]) ->
         f"{format_remaining(hook.remaining_seconds)} left",
         f"[green]playing[/green] [dim]{source}[/dim]",
     ]
-    return row + ([detected] if detected is not None else [])
+    return row
 
 
-def _queue_rows(queue: QueueState, with_detected: bool) -> List[List[RenderableType]]:
+def _queue_rows(queue: QueueState) -> List[List[RenderableType]]:
     rows: List[List[RenderableType]] = []
     for idx, item in enumerate(queue.items, start=1):
         if not queue.runner_pid:
@@ -222,14 +213,13 @@ def _queue_rows(queue: QueueState, with_detected: bool) -> List[List[RenderableT
             f"{item.duration_minutes} min",
             status,
         ]
-        rows.append(row + ([""] if with_detected else []))
+        rows.append(row)
     return rows
 
 
 def display_now_playing(
     hooks: List[Hook],
     queue: QueueState,
-    is_detected: Optional[Callable[[Hook], Optional[bool]]] = None,
     log_lines: Sequence[str] = (),
 ) -> None:
     """The game(s) running now, then the games waiting in the queue."""
@@ -247,14 +237,11 @@ def display_now_playing(
     table.add_column("Executable Hook", style="magenta")
     table.add_column("Time", justify="right")
     table.add_column("Status")
-    if is_detected:
-        table.add_column("Detected", justify="center")
 
     queue_path = queue.current.path if queue.current else None
     for hook in hooks:
-        detected = _detected_cell(is_detected(hook)) if is_detected else None
-        table.add_row(*_hook_row(hook, queue_path, detected))
-    for row in _queue_rows(queue, is_detected is not None):
+        table.add_row(*_hook_row(hook, queue_path))
+    for row in _queue_rows(queue):
         table.add_row(*row)
     console.print(table)
     if queue.waiting_for and queue.items:

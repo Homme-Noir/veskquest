@@ -1,4 +1,4 @@
-"""veskquest: make Vesktop or Equibop detect a game as running, for Discord Quests on Linux.
+"""veskquest: make the Discord desktop app detect a game as running, for Discord Quests (Linux and Windows).
 
 Package layout (dependencies point downwards only):
 
@@ -8,4 +8,4 @@ Package layout (dependencies point downwards only):
 * ``domain``          - pure data and rules, no I/O.
 """
 
-__version__ = "1.2.0"
+__version__ = "2.0.0"

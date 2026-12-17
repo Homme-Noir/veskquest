@@ -48,21 +48,21 @@ def target(name, exe, *alternatives, minutes=None):
 
 
 def test_second_launch_keeps_the_running_hook(services):
-    first = services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
-    second = services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
+    first = services.launcher.launch(target("Warframe", "warframe.exe"))
+    second = services.launcher.launch(target("Warframe", "warframe.exe"))
     assert second is first and first.is_running
 
 
 def test_same_game_under_another_executable_counts_as_running(services):
-    first = services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
-    assert services.launcher.launch(target("Warframe", "warframe.x64.exe"), confirm=False) is first
+    first = services.launcher.launch(target("Warframe", "warframe.exe"))
+    assert services.launcher.launch(target("Warframe", "warframe.x64.exe")) is first
 
 
 def test_restart_gives_a_fresh_hook(paths):
     services = make(paths, FakeDecisions(restart=True), cli_minutes=1)
     try:
-        first = services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
-        second = services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
+        first = services.launcher.launch(target("Warframe", "warframe.exe"))
+        second = services.launcher.launch(target("Warframe", "warframe.exe"))
         assert second is not first and second.is_running and not first.is_running
     finally:
         services.hooks.stop_all()
@@ -79,8 +79,8 @@ def test_restart_gives_a_fresh_hook(paths):
 def test_second_game_conflict_answers(paths, answer, running, queued):
     services = make(paths, FakeDecisions(conflict=answer), cli_minutes=1)
     try:
-        services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
-        services.launcher.launch(target("ROBLOX", "roblox.exe"), confirm=False)
+        services.launcher.launch(target("Warframe", "warframe.exe"))
+        services.launcher.launch(target("ROBLOX", "roblox.exe"))
         assert sorted(h.name for h in services.hooks.active.values()) == running
         assert [i.name for i in services.queued] == queued
     finally:
@@ -96,7 +96,7 @@ def test_failed_executable_falls_through_to_the_next(services, monkeypatch):
         return real_start(name, exe, *args, **kwargs)
 
     monkeypatch.setattr(services.hooks, "start", flaky)
-    hook = services.launcher.launch(target("Game", "broken.exe", "works.exe"), confirm=False)
+    hook = services.launcher.launch(target("Game", "broken.exe", "works.exe"))
     assert hook is not None and hook.executable == "works.exe"
     assert services.history.find("works.exe") is not None
 
@@ -115,6 +115,6 @@ def test_enqueue_normalizes_and_records(services):
 
 
 def test_history_file_is_written(services, paths):
-    services.launcher.launch(target("Warframe", "warframe.exe"), confirm=False)
+    services.launcher.launch(target("Warframe", "warframe.exe"))
     saved = json.loads(paths.history_file.read_text())
     assert saved[0]["path"] == "warframe.exe"

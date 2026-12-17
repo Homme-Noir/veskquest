@@ -1,0 +1,66 @@
+name: build
+
+# Tests on Linux and Windows, then builds a single-file executable for each.
+# Push a tag like v1.3.0 to also attach both executables to a GitHub release.
+on:
+  push:
+    branches: [main, refactor/architecture]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04   # older glibc, so the Linux binary runs on more distros
+            artifact: veskquest-linux-x86_64
+            file: dist/veskquest
+          - os: windows-latest
+            artifact: veskquest-windows-x86_64
+            file: dist/veskquest.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt pytest pyinstaller
+      - name: Build the hook stub (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: gcc -O2 -Wall -Wextra -Werror -s -mwindows -o veskquest/stub/vq-stub-windows-x86_64.exe stub/vq_stub.c
+      - name: Test
+        run: python -m pytest -q
+      - name: Build executable
+        run: python packaging/build.py
+      - name: Smoke test the executable
+        shell: bash
+        run: |
+          ${{ matrix.file }} --version
+          ${{ matrix.file }} --list
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.file }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Rename
+        run: |
+          mv veskquest-linux-x86_64/veskquest veskquest-linux-x86_64.bin
+          mv veskquest-windows-x86_64/veskquest.exe veskquest-windows-x86_64.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            veskquest-linux-x86_64.bin
+            veskquest-windows-x86_64.exe

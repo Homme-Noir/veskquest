@@ -12,7 +12,10 @@ from . import __version__
 from .app import Services, build_services
 from .domain.models import QueueItem
 from .errors import VeskquestError
+from .infra import stream_window
 from .infra.hooks import HookManager
+from .infra.stream_window import STREAM_WINDOW_FLAG
+from .oscompat import launched_by_double_click
 from .paths import AppPaths
 from .services.client_context import ClientContext
 from .services.clipboard_input import read_pasted
@@ -27,7 +30,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Parse and validate command line arguments."""
     parser = argparse.ArgumentParser(
         prog="veskquest",
-        description="Make Vesktop or Equibop detect a game as running, for Discord Quests.",
+        description="Make the Discord desktop app detect a game as running, for Discord Quests.",
     )
     add = parser.add_argument
     add(
@@ -74,7 +77,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
     add("--list", action="store_true", help="show running hooks and the queue")
     add("--stop", action="store_true", help="stop the queue and every hook")
-    add("--check", action="store_true", help="only report whether a Discord client is ready, then exit")
+    add("--check", action="store_true", help="only report whether the Discord app is ready, then exit")
     add("--no-launch", action="store_true", help="never offer to start or restart the Discord client")
     add(NO_NOTIFY_FLAG, action="store_true", help="don't send a desktop notification when a timer ends")
     add(RUNNER_FLAG, action="store_true", help=argparse.SUPPRESS)
@@ -100,7 +103,8 @@ def run_queue(notify: bool) -> int:
     """Body of the detached queue runner."""
     paths = AppPaths.from_env()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     context = ClientContext(paths)
 
     def style_for(item: QueueItem) -> str:
@@ -115,7 +119,7 @@ def check() -> int:
     """Report client readiness; exit code 0 when ready."""
     context = ClientContext(AppPaths.from_env())
     best = context.client
-    ui.display_client_status(context.statuses, best, context.monitor.method, context.uses_native_detector)
+    ui.display_client_status(context.statuses, best, context.unsupported_running)
     return 0 if best and best.ready else 1
 
 
@@ -125,7 +129,6 @@ def list_running(services: Services) -> int:
     ui.display_now_playing(
         list(services.hooks.active.values()),
         services.queue.state(),
-        services.clients.monitor.is_detected,
         services.queue.last_log_lines(3),
     )
     return 0
@@ -133,8 +136,10 @@ def list_running(services: Services) -> int:
 
 def stop(services: Services) -> int:
     """Stop the queue and every hook."""
-    count = services.launcher.stop_everything()
-    services.reporter.success(f"Stopped the queue and {count} hook(s).")
+    services.hooks.discover()
+    count = len(services.hooks.active)  # counted first: the runner stops its own game as it exits
+    services.launcher.stop_everything()
+    services.reporter.success(f"Stopped the queue and {count} game(s).")
     return 0
 
 
@@ -144,12 +149,7 @@ def headless(services: Services, args: argparse.Namespace) -> int:
     In the foreground this waits until every hook finishes; in the
     background (or when queueing) it returns right after.
     """
-    client = services.clients.client
-    if client is None:
-        services.reporter.warn("No supported Discord client (Vesktop, Equibop) found.")
-    else:
-        for issue in client.problems():
-            services.reporter.warn(issue)
+    warn_about_client(services)
 
     pasted = read_pasted(services.reporter) if args.paste else None
     targets = services.finder.collect_targets(args.game, args.exe, pasted)
@@ -183,12 +183,33 @@ def headless(services: Services, args: argparse.Namespace) -> int:
     return 0 if all(started) else 1
 
 
+def warn_about_client(services: Services) -> None:
+    """Say up front when quests can't progress (no Discord app, or a browser-based client)."""
+    context = services.clients
+    if context.client is None:
+        services.reporter.warn(
+            "The Discord desktop app wasn't found. Quests only progress in the official app: "
+            "https://discord.com/download"
+        )
+    else:
+        for issue in context.client.problems():
+            services.reporter.warn(issue)
+    if context.unsupported_running:
+        services.reporter.warn(
+            f"{', '.join(context.unsupported_running)} can't make quest progress (Discord only counts its "
+            "own desktop app). Keep the official Discord app open while quests run."
+        )
+
+
 def _exit_on_signal(*_: object) -> NoReturn:
     raise SystemExit(0)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
     """Program entry point."""
+    if argv is None and len(sys.argv) >= 5 and sys.argv[1] == STREAM_WINDOW_FLAG:
+        # Internal: the stream window runs in its own helper process.
+        sys.exit(stream_window.run(sys.argv[2], int(sys.argv[3]), int(sys.argv[4])))
     args = parse_args(argv)
     notify = not args.no_notify
     if args.run_queue:
@@ -210,20 +231,34 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.stop:
         sys.exit(stop(services))
 
+    code = run_session(services, args, interactive, reporter)
+    if interactive and launched_by_double_click():
+        # The console window closes with the program; let the last message be read.
+        try:
+            input("Press Enter to close...")
+        except EOFError:
+            pass
+    sys.exit(code)
+
+
+def run_session(
+    services: Services, args: argparse.Namespace, interactive: bool, reporter: ui.ConsoleReporter
+) -> int:
+    """Run the menu or a one-shot command; this session's own hooks stop when it ends."""
     # Closing the terminal or `kill` should still clean up this session's hooks.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _exit_on_signal)
-    code = 0
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _exit_on_signal)
     try:
         if interactive:
             Menu(services).run(offer_launch=not args.no_launch)
-        else:
-            code = headless(services, args)
+            return 0
+        return headless(services, args)
     except (KeyboardInterrupt, EOFError):
         ui.console.print("\n[yellow]Interrupted. Cleaned up this session's hooks.[/yellow]")
+        return 0
     except VeskquestError as err:
         reporter.error(str(err))
-        code = 1
+        return 1
     finally:
         services.hooks.stop_owned()
-    sys.exit(code)

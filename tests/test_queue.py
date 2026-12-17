@@ -142,3 +142,14 @@ def test_corrupt_queue_file_reads_as_empty(paths):
     queue.path.write_text(json.dumps({"items": "nope", "runner_pid": "x"}))
     state = queue.state()
     assert not state.items and state.runner_pid is None
+
+
+def test_runner_accepts_a_pid_recorded_for_its_launcher_process(paths, monkeypatch):
+    """The bundled executable records the launcher's PID; the worker child must still claim the queue."""
+    queue = QuestQueue(paths, spawn=lambda notify: os.getppid())
+    queue.add(QueueItem("A", "a.exe", "", 1))
+    monkeypatch.setattr(queue_module, "runner_alive", lambda pid: True)
+    runner = QueueRunner(queue, HookManager(paths.hook_sandbox, notify=False))
+    assert runner._claim() is True
+    with queue._locked(write=False) as data:
+        assert data["runner_pid"] == os.getpid()

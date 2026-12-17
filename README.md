@@ -1,33 +1,47 @@
 # veskquest
 
-A lightweight, non-invasive Linux CLI tool that makes **Vesktop** (or **Equibop**) detect a game as running, for Discord Quests, without installing the game.
+A small, non-invasive tool for **Linux and Windows** that makes the **Discord desktop app** detect a game as running, for Discord Quests, without installing the game.
+
+Download one file, run it, pick the game. No Python, no setup.
 
 Inspired by **orbshacker**, **disactivity**, and **discord-fake-game-launcher**.
 
 ---
 
-## How it works
+## ⚠ It doesn't work with Vesktop (or any browser-based client)
 
-Vesktop and Equibop ship with **arRPC**, which checks running processes every 5 seconds and compares each one's path with Discord's detectable games database. Many entries include folders (for example `_retail_/wow.exe`). veskquest starts a tiny sleeping process from a copy of Python placed at that exact path, inside a private sandbox (`$XDG_RUNTIME_DIR/veskquest/games`). The copy matters: Vesktop's arRPC reads the command line, while Equibop's newer `arrpc-bun` reads the real binary path, and a copy satisfies both. The sandbox also links Python's standard library, so the copy starts even when your Python is a relocatable build (uv, conda, pyenv). Nothing is downloaded or injected, and Discord's files are never touched.
+veskquest started as a Vesktop tool, and it no longer works there. **Discord only counts "play" quest progress from its own desktop app.** Discord's support page says progress for play quests needs you to be logged into the Discord desktop app. Every quest card in Vesktop says so too: *"Use the desktop app to make progress!"*
 
-**Vesktop 1.7 and newer** replaced arRPC with a native game detector that only matches Windows (`.exe`) entries for processes that look like Wine. veskquest notices this (by reading Vesktop's `app.asar`) and starts Windows games as Wine-style hooks: the copy is named `wine64-preloader` and its command line shows the Windows path (`C:\_retail_\wow.exe`). Linux games, Equibop and older Vesktop keep the plain style. If Node.js is installed (`pacman -S nodejs`), veskquest also asks Vesktop's own detector what it matched, so the ✓/✗ detection check works without restarting Vesktop.
+What happens in Vesktop: the game is detected and shows as "Playing", but Discord never credits quest progress. Vesktop (and Equibop, ArmCord, Legcord, the web app) runs Discord's web code, and the web code doesn't send the progress updates that play quests need.
 
----
+Confirmed on 17 Dec 2026: eight quests ran for their full 16 minutes in Vesktop 1.7.0, with the game detected, and none of them progressed.
 
-## Requirements
+**So veskquest now targets the official Discord desktop app** (Stable, PTB or Canary). You can keep using Vesktop for chatting. Just keep the official app open and logged in while quests run. veskquest warns you if only Vesktop is running.
 
-* Linux (x86_64, aarch64)
-* Python 3.8+
-* One of these Discord clients, installed natively (not as a Flatpak, whose sandbox hides outside processes):
-  * **Vesktop** (Arch `vesktop` / `vesktop-bin`, `.deb`, `.rpm`, or AppImage). Turn on *Settings → Vesktop Settings → Rich Presence (arRPC)*.
-  * **Equibop** (e.g. Arch `equibop-bin`). Keep its built-in arRPC server on.
-* Optional: `wl-clipboard` or `xclip` for pasting, `python-gobject` (or `yad`) for the stream window, `nodejs` for detection checks with Vesktop 1.7+.
+Ideas for making it work with Vesktop again, none of them done:
 
-Run `./run.sh --check` to confirm the setup.
+1. **Ask Vesktop to support it.** The fix belongs in Vesktop: report detected games to Discord the way the desktop app does, so play quests count. Worth an issue on the Vesktop tracker.
+2. **Change Vesktop's user agent to look like the desktop app** (`Electron/` in the user agent). Some quest scripts say this unlocks quests that check for the desktop app. Unconfirmed for play quests, which also need the desktop app's game detection; it may still not count.
+3. **A Vencord plugin that sends quest heartbeats.** Technically possible, but it means automating your account through Discord's API, which Discord bans accounts for. veskquest deliberately never touches your account, so this is out of scope.
+4. **Run the official app minimized only while quests run** (what veskquest does now). It's the only option that is both reliable and allowed.
 
 ---
 
 ## Quick start
+
+### Windows
+
+1. Download `veskquest-windows-x86_64.exe` from the [Releases](https://github.com/Homme-Noir/veskquest/releases) page.
+2. Install Discord from <https://discord.com/download>, open it and log in.
+3. Double-click `veskquest-windows-x86_64.exe`. Windows SmartScreen may warn about an unknown app: choose *More info → Run anyway*.
+
+### Linux
+
+1. Download `veskquest-linux-x86_64.bin` from [Releases](https://github.com/Homme-Noir/veskquest/releases), then `chmod +x veskquest-linux-x86_64.bin`.
+2. Install the official Discord app natively (Arch: `sudo pacman -S discord`; other distros: the `.deb`/`.tar.gz` from discord.com). **Not the Flatpak**: its sandbox can't see games started outside it.
+3. Run `./veskquest-linux-x86_64.bin`.
+
+### From source (Linux)
 
 ```bash
 git clone https://github.com/Homme-Noir/veskquest.git
@@ -35,83 +49,97 @@ cd veskquest
 ./run.sh
 ```
 
-On first run, `run.sh` creates a `.venv` and installs the dependencies. On startup, veskquest shows which clients it found and offers to launch one if none is running.
+`run.sh` creates a `.venv` and installs the dependencies on first run. Or install it as a command with `pipx install .`.
 
-### Install as a command (optional)
-
-```bash
-pipx install .
-```
-
-After that, run `veskquest` from anywhere.
+On startup veskquest shows whether Discord is installed and running, and offers to start it.
 
 ---
 
 ## Usage
 
-> **Run one quest game at a time.** Discord shows every spoofed game as "Playing", but in testing, quest progress only moved with a single game running. With five at once, progress stayed at zero. veskquest warns you if you try to start a second game and offers to queue it instead. To do several quests, use the **quest queue**.
+> **Run one quest game at a time.** Discord shows every spoofed game as "Playing", but in testing, quest progress only moved with a single game running. veskquest warns you if you try to start a second game and offers to queue it instead. For several quests, use the **quest queue**.
+
+Accept the quest in Discord first, then start the matching game here.
 
 ### Interactive menu
 
-```bash
-./run.sh
-```
+Run veskquest with no arguments (or double-click it on Windows).
 
-1. **Search:** look up a game (e.g. `Warframe`). Games your Vesktop can't detect are marked, and the executable it *can* detect is picked for you.
-2. **Paste:** copy the game's name, or the quest's "Play *Game* for 15 minutes" line, in Vesktop, then press 2. An exact match starts right away, using the quest's minutes.
-3. **Recent & favorites:** pick a number to relaunch. `q2` queues entry 2, `f2` stars it (starred games stay at the top), `d2` sets how many minutes it runs.
+1. **Search:** look up a game (e.g. `Warframe`) and pick it.
+2. **Paste:** copy the game's name, or the quest's "Play *Game* for 15 minutes" line, then press 2. An exact match starts right away, using the quest's minutes.
+3. **Recent & favorites:** pick a number to relaunch. `q2` queues entry 2, `f2` stars it, `d2` sets how many minutes it runs.
 4. **Manual:** type any executable name yourself (e.g. `CustomApp.exe`).
-5. **Now playing & queue:** one screen showing the game playing now (time left, whether it was detected) and the games waiting their turn. From there: `s` stops the current game (the next queued game then starts), `a`/`p` queue a game by search or from the clipboard, `c` clears the waiting games, `x` stops everything. The queue runs games one after another in the background, sends a notification as each finishes, and waits for any game you started yourself to finish first.
-6. **Default duration:** how long new hooks run (30 min unless you change it; most quests need 15). Remembered between runs.
-7. **Client status:** see the clients found and whether detection checks are on; launch a client, or restart Vesktop through veskquest to turn detection checks on.
-s. **Stream quest helper:** starts the game and opens a window titled after it, out of your way: on Hyprland it opens on a hidden special workspace without taking focus (veskquest prints the command to show it); elsewhere it's a small 480×270 window. Join a voice channel, start a screen share, and pick that window. It closes by itself when the timer ends.
-0. **Exit:** asks whether to keep this session's hooks running. The queue always keeps going.
+5. **Now playing & queue:** the game playing now (time left) and the games waiting. `s` stops the current game (the next queued one then starts), `a`/`p` queue a game by search or from the clipboard, `c` clears the waiting games, `x` stops everything.
+6. **Default duration:** how long new games run (30 min unless you change it; most quests need 15).
+7. **Discord status:** whether Discord is installed and running; starts it for you.
+s. **Stream quest helper:** starts the game and opens a small window titled after it. Join a voice channel, share that window. It closes when the timer ends. (On Hyprland it opens on a hidden special workspace.)
+0. **Exit:** asks whether to keep this session's games running. The queue always keeps going.
 
-**Detection checks.** After starting a hook, veskquest waits up to ~12 seconds for arRPC to pick it up and shows ✓ or ✗; the Now playing & queue screen has a *Detected* column. If a game's first executable isn't picked up, veskquest tries its others automatically.
+**How long a game runs**, in order of priority: minutes from pasted quest text, then `--duration`, then the time remembered for that game, then your default.
 
-* **Equibop:** always on. It reads the `arrpc-state` file Equibop's arRPC writes.
-* **Vesktop:** on only when veskquest started Vesktop, because it reads arRPC's log from Vesktop's output. Use option 7 to launch or restart Vesktop through veskquest.
-
-**How long a hook runs**, in order of priority: minutes from pasted quest text, then `--duration`, then the time remembered for that game, then your default.
-
-### One-shot, background and queue commands
+### Commands
 
 ```bash
-./run.sh --paste                            # game (and minutes) from the clipboard
-./run.sh --game "Warframe"                  # best match; waits in this terminal
-./run.sh --game "Genshin" --duration 15     # custom duration in minutes
-./run.sh --game "Warframe" --background     # start it and get your terminal back
-./run.sh --queue -g "Warframe" -g "ROBLOX"  # run one after another in the background
-./run.sh --queue --paste                    # add the copied game to the queue
-./run.sh --paste --stream                   # stream quest: game + a window to share
-./run.sh --list                             # show running hooks and the queue
-./run.sh --stop                             # stop the queue and every hook
-./run.sh --check                            # exit code 0 when a client is ready
+veskquest --paste                            # game (and minutes) from the clipboard
+veskquest --game "Warframe"                  # best match; waits in this terminal
+veskquest --game "Genshin" --duration 15     # custom duration in minutes
+veskquest --game "Warframe" --background     # start it and get your terminal back
+veskquest --queue -g "Warframe" -g "ROBLOX"  # run one after another in the background
+veskquest --queue --paste                    # add the copied game to the queue
+veskquest --paste --stream                   # stream quest: game + a window to share
+veskquest --list                             # show running games and the queue
+veskquest --stop                             # stop the queue and every game
+veskquest --check                            # exit code 0 when Discord is ready
 ```
 
-When a hook's timer ends, you get a desktop notification (`notify-send`; turn it off with `--no-notify`). Ctrl+C, closing the terminal, or `kill` stops the hooks started by that run. Background hooks and the queue keep going until their timers end or you run `--stop`.
+(From source, use `./run.sh` instead of `veskquest`.)
 
-Pasting needs `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
+On Linux you get a desktop notification when a game's time is up (`notify-send`; turn off with `--no-notify`). Ctrl+C or closing the window stops the games started by that run; background games and the queue keep going until their time is up or you run `--stop`.
 
 ---
 
-## Notes
+## How it works
 
-* Clients only detect games in the copy of Discord's list built into them. veskquest reads that copy (Vesktop's `app.asar`, Equibop's `arrpc` binary), caches it in `~/.cache/veskquest/`, and warns about any game the client can't detect. Updating the client fixes most of those.
-* Stream quests still need a real screen share in a call; the window only gives you something titled after the game to share. Whether Discord counts it is up to Discord.
-* Discord's live games list (about 13 MB) is cached in `~/.cache/veskquest/` and refreshed daily. Recent games and settings are stored in `~/.config/veskquest/`.
-* The queue runner logs what it does to `$XDG_RUNTIME_DIR/veskquest-queue.log`. If a queued game can't start, it is skipped (the rest keep going) and the problem shows up in `--list` and the Now playing & queue screen.
-* veskquest never uses your Discord token or Discord's API. It can't see, accept, or complete quests for you (including video quests): that would mean automating your account, which Discord bans accounts for. Accept the quest in Vesktop, then start the matching game here.
-* Whether a quest counts progress from a detected game is decided by Discord. Progress is known to work in Vesktop with one game at a time: accept the quest first, keep your status Online (not Invisible), and don't restart the game partway through.
+The Discord desktop app scans running processes and compares each one's path with its list of detectable games. Many entries include folders (for example `_retail_/wow.exe`) and match only when a process path *ends* with them.
+
+veskquest copies a tiny "stub" program (`stub/vq_stub.c`, about 70 KB on Windows) to exactly that path inside a private folder, and runs it. Discord sees `…\games\_retail_\wow.exe` running and shows the game as playing. The stub only waits; it reads nothing, writes nothing and touches no network.
+
+- **Sleep-proof:** the stub counts only time the computer is awake, so a laptop that sleeps mid-quest still gets the full play time once it wakes.
+- **Windows games on Linux:** these run as "Wine-style" games (`wine64-preloader` with a Windows path), the way Proton games look.
+
+veskquest never uses your Discord token or Discord's API. It can't see, accept or complete quests for you: that would mean automating your account, which Discord bans accounts for.
+
+### Files
+
+| | Linux | Windows |
+|---|---|---|
+| Running games and queue | `$XDG_RUNTIME_DIR/veskquest*` | `%LOCALAPPDATA%\veskquest\run*` |
+| Discord's games list (refreshed daily) | `~/.cache/veskquest/` | `%LOCALAPPDATA%\veskquest\cache\` |
+| Recent games and settings | `~/.config/veskquest/` | `%APPDATA%\veskquest\` |
+
+The queue runner logs to `veskquest-queue.log` next to the queue file. If a queued game can't start, it's skipped (the rest keep going) and the problem shows in `--list`.
+
+---
+
+## Building the executable
+
+```bash
+pip install -r requirements.txt pyinstaller
+python packaging/build.py        # -> dist/veskquest (Linux) or dist\veskquest.exe (Windows)
+```
+
+PyInstaller can't cross-compile, so build the Windows `.exe` on Windows. The easy way is GitHub Actions: `.github/workflows/build.yml` tests on Linux and Windows and builds both executables on every push. Push a tag like `v1.3.0` to publish both on a GitHub release.
+
+The stubs in `veskquest/stub/` are prebuilt. Rebuild them with `stub/build.sh` (gcc, plus `x86_64-w64-mingw32-gcc` for the Windows one).
 
 ## Development
 
 ```bash
-.venv/bin/pip install pytest
-.venv/bin/python -m pytest
+pip install -r requirements.txt pytest
+python -m pytest
 ```
 
-Optional checks: `pylint veskquest`, `mypy veskquest`, `black --check veskquest tests` (settings live in `pyproject.toml`).
+Optional checks: `pylint veskquest`, `mypy veskquest`, `black --check veskquest tests` (settings in `pyproject.toml`).
 
 ### Architecture
 
@@ -125,10 +153,12 @@ veskquest/
 ├── services/             use cases, UI-free: finding games, launching, queue,
 │                         history, settings. They talk to the user only through
 │                         the Reporter and Decisions interfaces (services/ports.py)
-├── infra/                the outside world: /proc, hooks, Discord's API,
-│                         clipboard, clients, detection checks, stream window
+├── infra/                the outside world: processes (psutil), hooks, Discord's
+│                         games list, clipboard, the Discord app, stream window
 ├── domain/               pure data and rules (matching, quest text, durations)
-├── paths.py              every file location, from the XDG variables
+├── stub/                 prebuilt hook stubs (source in /stub)
+├── oscompat.py           every Linux/Windows difference, in one place
+├── paths.py              every file location
 └── errors.py             expected, user-facing errors
 ```
 

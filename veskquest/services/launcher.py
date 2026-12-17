@@ -11,13 +11,15 @@ from ..errors import HookError
 from ..infra import stream_window
 from ..infra.hooks import Hook, HookManager
 from .client_context import ClientContext
-from .games import UNKNOWN_GAME_WARNING
 from .history import History
 from .ports import BOTH, QUEUE, Decisions, Reporter
 from .queue import QuestQueue
 from .settings import Settings
 
-DETECTION_HINT = "The client scans every 5 seconds, so the game may take a moment to appear."
+DETECTION_HINT = (
+    "Discord scans for games every few seconds: check that your profile shows it as playing, "
+    "and that the quest's progress moves."
+)
 
 
 def format_remaining(seconds: int) -> str:
@@ -28,7 +30,7 @@ def format_remaining(seconds: int) -> str:
 
 
 class Launcher:
-    """Starts hooks (trying fallbacks), confirms detection, and feeds the queue."""
+    """Starts hooks (falling back to a game's other executables), and feeds the queue."""
 
     def __init__(
         self,
@@ -126,34 +128,13 @@ class Launcher:
         self.reporter.success(
             f"Launched hook '{hook.executable}' (PID {hook.pid}) for '{hook.name}', {minutes} min."
         )
-        if self.clients.bundled.knows_executable(hook.executable) is False:
-            self.reporter.warn(UNKNOWN_GAME_WARNING)
         return hook
 
-    def confirm_detection(self, hook: Hook) -> Optional[bool]:
-        """Wait for arRPC to pick up a hook and report the outcome."""
-        self.clients.refresh()
-        monitor = self.clients.monitor
-        if monitor.method is None:
-            self.reporter.hint(DETECTION_HINT)
-            if self.clients.uses_native_detector:
-                self.reporter.hint("Install Node.js (pacman -S nodejs) to let veskquest confirm detection.")
-            elif self.clients.is_vesktop:
-                self.reporter.hint("To confirm detection, let veskquest start Vesktop (menu option 7).")
-            return None
-        with self.reporter.busy(f"Waiting for {self.clients.name} to detect it..."):
-            detected = monitor.wait_for(hook)
-        if detected:
-            self.reporter.success(f"{self.clients.name} detected '{hook.name}'; it should show as playing.")
-        elif detected is False:
-            self.reporter.warn(f"{self.clients.name} hasn't detected '{hook.executable}'.")
-        return detected
+    def launch(self, target: Target, stream: bool = False) -> Optional[Hook]:
+        """Start a hook and remember it in the history.
 
-    def launch(self, target: Target, stream: bool = False, confirm: bool = True) -> Optional[Hook]:
-        """Start a hook, confirm detection, and remember it in the history.
-
-        If detection can be checked and fails, the game's other executables
-        are tried in turn; the last one tried is kept running either way.
+        If a hook can't be started for the chosen executable, the game's
+        other executables are tried in turn.
         """
         running = self.find_running(target)
         if running:
@@ -168,21 +149,16 @@ class Launcher:
         minutes = self.resolve_minutes(target)
         hook: Optional[Hook] = None
         used = target.exe
-        candidates = target.executables
-        for attempt, exe in enumerate(candidates):
+        for attempt, exe in enumerate(target.executables):
             if attempt:
                 self.reporter.info(f"Trying the next executable: {exe}")
             hook = self._start(target, exe, minutes)
-            if hook is None:
-                continue  # this executable can't be used; try the next
-            used = exe
-            if not confirm or self.confirm_detection(hook) is not False:
+            if hook is not None:
+                used = exe
                 break
-            if attempt < len(candidates) - 1:
-                self.hooks.stop(hook.executable)
-                hook = None
         if hook is None:
             return None
+        self.reporter.hint(DETECTION_HINT)
 
         self.history.record(target.name, hook.executable, used.arguments, target.minutes or self.cli_minutes)
         if stream:
@@ -233,8 +209,6 @@ class Launcher:
         else:
             waiting = len(self.queue.state().items)
             self.reporter.success(f"Queued '{target.name}' ({minutes} min); {waiting} game(s) waiting.")
-        if self.clients.bundled.knows_executable(path) is False:
-            self.reporter.warn(UNKNOWN_GAME_WARNING)
         return True
 
     def stop_everything(self) -> int:

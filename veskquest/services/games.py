@@ -5,19 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..domain.executables import extract_executables
+from ..domain.executables import extract_executables, is_windows_executable
 from ..domain.matching import is_exact_match, roblox_experience
 from ..domain.models import GameExecutable, Target
 from ..errors import CatalogError
 from ..infra.catalog import DetectableCatalog
+from ..oscompat import IS_WINDOWS
 from .client_context import ClientContext
 from .ports import Reporter
 
 App = Dict[str, Any]
-UNKNOWN_GAME_WARNING = (
-    "This game isn't in your client's built-in games list, so it probably "
-    "won't be detected. Updating the client may help."
-)
 
 
 @dataclass
@@ -67,18 +64,17 @@ class GameFinder:
             self.reporter.info(f"Nothing matched '{query}'; showing results for '{used}'.")
         return SearchOutcome(query, used, results)
 
-    def ranked_executables(self, app: App) -> List[GameExecutable]:
-        """A game's executables, the ones the client can detect first."""
+    @staticmethod
+    def ranked_executables(app: App) -> List[GameExecutable]:
+        """A game's executables that Discord on this OS can match, Windows entries first.
+
+        Windows Discord only matches Windows entries. On Linux both kinds can
+        match; Windows entries come first because quest games list them most.
+        """
         exes = extract_executables(app)
-        return sorted(exes, key=lambda exe: self.clients.bundled.knows_executable(exe.path) is False)
-
-    def can_detect(self, app: App) -> Optional[bool]:
-        """Whether the client's bundled list has this game (None if unknown)."""
-        return self.clients.bundled.knows_app(app.get("id"))
-
-    def can_detect_exe(self, exe: GameExecutable) -> Optional[bool]:
-        """Whether the client's bundled list has this executable (None if unknown)."""
-        return self.clients.bundled.knows_executable(exe.path)
+        if IS_WINDOWS:
+            exes = [exe for exe in exes if exe.os != "linux"]
+        return sorted(exes, key=lambda exe: not is_windows_executable(exe.path, exe.os))
 
     def target_from_app(self, app: App, minutes: Optional[int] = None) -> Optional[Target]:
         """Best target for a game, without asking anything (None if nothing to imitate)."""

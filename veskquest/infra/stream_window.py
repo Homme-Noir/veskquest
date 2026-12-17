@@ -1,28 +1,28 @@
 """A plain window titled after a game, for screen-sharing during stream quests.
 
-Run as a script by whichever Python has GTK bindings (PyGObject); it only
-uses the standard library otherwise, so it does not need veskquest's
-virtualenv. The window closes when the hook process ``--pid`` exits.
+veskquest starts itself with ``--stream-window`` to show it (tkinter, which
+ships inside the executable), so it needs nothing installed. The window
+closes when the hook process exits.
 
-To stay out of the way, on Hyprland the window is started on a hidden
-special workspace without taking focus; it can still be picked in a screen
-share. Elsewhere it opens as a small window.
-
-    python3 stream_window.py --title "Warframe" --pid 1234 --ends 1792730000
+On Hyprland it opens on a hidden special workspace without taking focus;
+it can still be picked in a screen share. Elsewhere it opens as a small window.
 """
 
-import argparse
-import html
+from __future__ import annotations
+
 import os
 import shlex
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List
 
-MARKER = "veskquest-stream-window"
+from ..oscompat import detached_kwargs
+from .hooks import self_command, self_env
+from .processes import get_process
+
+STREAM_WINDOW_FLAG = "--stream-window"
 SPECIAL_WORKSPACE = "veskquest"
 WINDOW_SIZE = (480, 270)
 
@@ -37,104 +37,37 @@ class WindowResult:
     problem: str = ""
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _remaining(ends_at: int) -> str:
     left = max(0, int(ends_at - time.time()))
     return f"{left // 60}:{left % 60:02d} left"
 
 
-def _build_content(gtk, glib, title: str, ends_at: int, gtk4: bool) -> tuple:
-    """Create the window's centered labels.
-
-    Returns:
-        tuple: (container widget, countdown label).
-    """
-    box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=16)
-    box.set_valign(gtk.Align.CENTER)
-    heading = gtk.Label()
-    escaped = glib.markup_escape_text(title)
-    heading.set_markup(f"<span size='xx-large' weight='bold'>{escaped}</span>")
-    hint = gtk.Label(label="Share this window in your Discord call to stream it.")
-    timer = gtk.Label(label=_remaining(ends_at))
-    for widget in (heading, hint, timer):
-        if gtk4:
-            box.append(widget)
-        else:
-            box.pack_start(widget, False, False, 0)
-    return box, timer
-
-
 def run(title: str, pid: int, ends_at: int) -> int:
-    """Show the window until the hook exits or the window is closed."""
-    # PyGObject is an optional system package, only needed for this window.
-    import gi  # pylint: disable=import-outside-toplevel,import-error
-
+    """Show the window until the hook exits or the window is closed (runs in a helper process)."""
     try:
-        gi.require_version("Gtk", "4.0")
-        gtk4 = True
-    except ValueError:
-        gi.require_version("Gtk", "3.0")
-        gtk4 = False
-    # pylint: disable-next=import-outside-toplevel,import-error,no-name-in-module
-    from gi.repository import GLib, Gtk
+        import tkinter  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        return 1
+    root = tkinter.Tk()
+    root.title(title)
+    root.geometry(f"{WINDOW_SIZE[0]}x{WINDOW_SIZE[1]}")
+    frame = tkinter.Frame(root)
+    frame.pack(expand=True)
+    tkinter.Label(frame, text=title, font=("TkDefaultFont", 20, "bold")).pack(pady=8)
+    tkinter.Label(frame, text="Share this window in your Discord call to stream it.").pack()
+    timer = tkinter.Label(frame, text=_remaining(ends_at))
+    timer.pack(pady=8)
 
-    loop = GLib.MainLoop()
-    window = Gtk.Window(title=title)
-    window.set_default_size(*WINDOW_SIZE)
-    box, timer = _build_content(Gtk, GLib, title, ends_at, gtk4)
+    def tick() -> None:
+        if get_process(pid) is None:
+            root.destroy()
+            return
+        timer.config(text=_remaining(ends_at))
+        root.after(1000, tick)
 
-    if gtk4:
-        window.set_child(box)
-        window.connect("close-request", lambda *_: loop.quit() or False)
-    else:
-        window.add(box)
-        window.connect("delete-event", lambda *_: loop.quit() or False)
-
-    def tick() -> bool:
-        if not _alive(pid):
-            loop.quit()
-            return False
-        timer.set_label(_remaining(ends_at))
-        return True
-
-    GLib.timeout_add_seconds(1, tick)
-    if gtk4:
-        window.present()
-    else:
-        window.show_all()
-    loop.run()
+    root.after(1000, tick)
+    root.mainloop()
     return 0
-
-
-def _python_with_gtk() -> Optional[str]:
-    """First Python interpreter that can import PyGObject."""
-    candidates: List[str] = [sys.executable, "/usr/bin/python3"]
-    found = shutil.which("python3")
-    if found:
-        candidates.append(found)
-    for python in dict.fromkeys(candidates):
-        try:
-            result = subprocess.run(
-                [python, "-I", "-c", "import gi"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if result.returncode == 0:
-            return python
-    return None
 
 
 def _start_hidden_on_hyprland(command: List[str]) -> str:
@@ -149,13 +82,11 @@ def _start_hidden_on_hyprland(command: List[str]) -> str:
     shell_command = shlex.join(command)
     rule = f"special:{SPECIAL_WORKSPACE} silent"
     attempts = [
-        # Lua config (Hyprland 0.55 and newer)
-        (
+        (  # Lua config (Hyprland 0.55 and newer)
             ["hyprctl", "dispatch", f'hl.dsp.exec_cmd([==[{shell_command}]==], {{ workspace = "{rule}" }})'],
             f"hyprctl dispatch 'hl.dsp.workspace.toggle_special(\"{SPECIAL_WORKSPACE}\")'",
         ),
-        # Classic config syntax
-        (
+        (  # Classic config syntax
             ["hyprctl", "dispatch", "exec", f"[workspace {rule}] {shell_command}"],
             f"hyprctl dispatch togglespecialworkspace {SPECIAL_WORKSPACE}",
         ),
@@ -172,62 +103,32 @@ def _start_hidden_on_hyprland(command: List[str]) -> str:
     return ""
 
 
+def tkinter_available() -> bool:
+    """Whether this Python (or executable) can draw windows."""
+    try:
+        import tkinter  # pylint: disable=import-outside-toplevel,unused-import  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def open_window(title: str, pid: int, ends_at: int) -> WindowResult:
     """Open the stream window in the background, out of the way."""
-    python = _python_with_gtk()
-    if python:
-        command = [
-            python,
-            "-I",
-            os.path.abspath(__file__),
-            "--title",
-            title,
-            "--pid",
-            str(pid),
-            "--ends",
-            str(ends_at),
-        ]
-    elif shutil.which("yad"):
-        width, height = WINDOW_SIZE
-        command = [
-            "yad",
-            f"--title={title}",
-            f"--text=<span size='large'>{html.escape(title)}</span>",
-            "--no-buttons",
-            "--center",
-            f"--width={width}",
-            f"--height={height}",
-            f"--timeout={max(1, int(ends_at - time.time()))}",
-            "--timeout-indicator=bottom",
-        ]
-    else:
+    if not tkinter_available():
         return WindowResult(
-            False, problem="Install PyGObject (python-gobject) or yad to open a stream window."
+            False, problem="This Python has no tkinter (install `tk`), so no window can open."
         )
-
+    command = self_command(STREAM_WINDOW_FLAG, title, str(pid), str(ends_at))
+    if shutil.which("env"):
+        # Hyprland starts it with its own environment; pass on what this helper needs.
+        extra = {k: v for k, v in self_env().items() if k in ("PYTHONPATH", "PYINSTALLER_RESET_ENVIRONMENT")}
+        command = ["env", *(f"{k}={v}" for k, v in extra.items()), *command]
     toggle = _start_hidden_on_hyprland(command)
     if toggle:
         return WindowResult(True, toggle_command=toggle)
-    # The window must outlive this process; pylint requires a suppression here
-    subprocess.Popen(  # pylint: disable=consider-using-with
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    try:
+        # The window must outlive this process; pylint wants a `with` otherwise.
+        subprocess.Popen(command, env=self_env(), **detached_kwargs())  # pylint: disable=consider-using-with
+    except OSError as err:
+        return WindowResult(False, problem=f"Couldn't open the stream window: {err}")
     return WindowResult(True)
-
-
-def main(argv=None) -> int:
-    """Parse arguments and show the window."""
-    parser = argparse.ArgumentParser(prog=MARKER)
-    parser.add_argument("--title", required=True)
-    parser.add_argument("--pid", type=int, required=True)
-    parser.add_argument("--ends", type=int, required=True)
-    args = parser.parse_args(argv)
-    return run(args.title, args.pid, args.ends)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

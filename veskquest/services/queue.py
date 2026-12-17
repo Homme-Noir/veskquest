@@ -15,7 +15,6 @@ skipped, instead of killing the runner and stranding the rest.
 from __future__ import annotations
 
 import os
-import signal
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -26,7 +25,7 @@ from ..domain.models import QueueItem
 from ..errors import HookError
 from ..infra.hooks import STYLE_COPY, HookManager, spawn_self
 from ..infra.jsonstore import locked, read_json, write_json_atomic
-from ..infra.procfs import read_argv
+from ..infra.processes import read_argv, terminate_tree
 from ..paths import AppPaths
 
 RUNNER_FLAG = "--run-queue"
@@ -133,14 +132,8 @@ class QuestQueue:
             pid = data["runner_pid"]
         if not runner_alive(pid):
             return False
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            return False  # it exited (or was replaced) in the meantime
-        deadline = time.time() + 5
-        while runner_alive(pid) and time.time() < deadline:
-            time.sleep(0.05)
-        return True
+        # The runner and, in the bundled executable, its launcher process.
+        return terminate_tree(pid, timeout=5)
 
     def last_log_lines(self, count: int = 5) -> List[str]:
         """The runner's most recent log lines."""
@@ -187,7 +180,10 @@ class QueueRunner:
     def _claim(self) -> bool:
         """Register this process as the runner, unless another one is."""
         with self.queue._locked() as data:  # pylint: disable=protected-access
-            if runner_alive(data["runner_pid"]) and data["runner_pid"] != os.getpid():
+            # The bundled executable runs as a launcher process plus a child that
+            # does the work, so the PID recorded at spawn may be our parent's.
+            recorded = data["runner_pid"]
+            if runner_alive(recorded) and recorded not in (os.getpid(), os.getppid()):
                 return False
             data["runner_pid"] = os.getpid()
             data["current"] = None

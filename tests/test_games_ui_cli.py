@@ -73,7 +73,7 @@ def test_now_playing_shows_queue_problems(monkeypatch):
     state = QueueState(
         None, None, [QueueItem("ROBLOX", "roblox.exe", "", 15)], last_error="couldn't start 'X'"
     )
-    ui.display_now_playing([], state, None, ["2026-11-20 ERROR couldn't start 'X'"])
+    ui.display_now_playing([], state, ["2026-11-20 ERROR couldn't start 'X'"])
     text = out.export_text()
     assert "Queue problem" in text and "waiting (queue stopped)" in text and "ROBLOX" in text
 

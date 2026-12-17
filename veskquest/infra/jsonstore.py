@@ -12,13 +12,39 @@ same guarantees:
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import IO, Any, Iterator
+
+from ..oscompat import IS_WINDOWS
+
+if IS_WINDOWS:
+    import msvcrt  # pylint: disable=import-error
+
+    def _lock(handle: IO[str]) -> None:
+        handle.seek(0)
+        while True:
+            try:  # LK_LOCK retries for ~10 s, then raises; keep waiting like flock does
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+                return
+            except OSError:
+                continue
+
+    def _unlock(handle: IO[str]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+
+else:
+    import fcntl
+
+    def _lock(handle: IO[str]) -> None:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+    def _unlock(handle: IO[str]) -> None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -59,8 +85,8 @@ def locked(path: Path) -> Iterator[None]:
     """Hold an exclusive lock tied to ``path`` (via ``<path>.lock``)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        _lock(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            _unlock(lock)

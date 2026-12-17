@@ -6,17 +6,17 @@ from typing import Any, List, Mapping
 
 from .models import GameExecutable
 
-# Platforms whose executable entries arRPC can match on Linux.
+# Platforms whose executable entries Discord can match on Linux or Windows.
 SUPPORTED_OS = frozenset({"win32", "linux", None})
 
 
 def sanitize_executable_path(exe_name: str) -> str:
     """Normalize an executable path to a safe, lowercase relative path.
 
-    Directory components are kept, because arRPC matches on path suffixes
+    Directory components are kept, because Discord matches on path suffixes
     (``_retail_/wow.exe``), but anything that could escape the sandbox
     (``..``, absolute paths) is dropped. Discord prefixes some names with
-    ``>``, which arRPC ignores too.
+    ``>``, which Discord ignores too.
 
     Raises:
         ValueError: If nothing usable is left.
@@ -43,7 +43,7 @@ def is_windows_executable(path: str, os_name: str = "") -> bool:
 def extract_executables(app: Mapping[str, Any]) -> List[GameExecutable]:
     """Usable executables from a Discord application entry, deduplicated.
 
-    Launchers and macOS-only entries are skipped because arRPC never
+    Launchers and macOS-only entries are skipped because Discord never
     matches them on Linux.
     """
     executables: List[GameExecutable] = []

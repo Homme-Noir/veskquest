@@ -42,8 +42,8 @@ class Target:
     # Minutes that belong to this game (from quest text or the user);
     # None means "use the remembered or default duration".
     minutes: Optional[int] = None
-    # Other executables of the same game, tried in order if arRPC doesn't
-    # pick up the first one.
+    # Other executables of the same game, tried in order if a hook can't be
+    # started for the first one.
     alternatives: List[GameExecutable] = field(default_factory=list)
 
     @property

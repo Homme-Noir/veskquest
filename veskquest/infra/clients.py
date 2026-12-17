@@ -1,157 +1,120 @@
-"""Discord clients with a built-in arRPC server: finding, checking and launching them.
+"""The official Discord desktop app: finding, checking and launching it.
 
-Supported clients:
-
-* **Vesktop** bundles the original arRPC inside its main process (matches on argv[0]).
-* **Equibop** runs ``arrpc-bun`` as its own ``arrpc`` process (matches on
-  ``/proc/<pid>/exe``) and writes ``arrpc-state-N`` files.
+Discord only credits "play" quests to its own desktop app, which detects
+running games and reports quest progress itself. Browser-based clients
+(Vesktop, Equibop, the web app) can't make quest progress, so they are
+only recognized to explain that. See the README ("Why not Vesktop?").
 """
 
 from __future__ import annotations
 
 import os
 import shutil
-import signal
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
-from ..paths import AppPaths
-from .jsonstore import read_json, write_json_atomic
-from .procfs import iter_pids, read_argv
-
-
-def _vesktop_rich_presence(settings: dict) -> Optional[bool]:
-    # Vesktop treats a missing key as disabled.
-    return bool(settings.get("arRPC", False))
-
-
-def _equibop_rich_presence(settings: dict) -> Optional[bool]:
-    if settings.get("arRPCDisabled"):
-        return False
-    if settings.get("arRPC"):
-        return True
-    # Not decided by settings alone; the running server process decides.
-    return None
+from ..oscompat import IS_WINDOWS, detached_kwargs, local_app_data
+from .processes import iter_processes
 
 
 @dataclass(frozen=True)
 class ClientSpec:
-    """How to find, check and launch one Discord client."""
+    """How to find and launch one Discord build."""
 
     key: str
     name: str
-    binaries: Tuple[str, ...]
-    native_paths: Tuple[str, ...]
-    # Matched against the basename of argv[0], or an ``app.asar`` path in argv[1].
-    process_marker: str
-    config_dir: str
-    rich_presence: Callable[[dict], Optional[bool]]
-    rich_presence_hint: str
-    # Files that contain the detectable games list arRPC actually uses.
-    database_files: Tuple[str, ...]
-    flatpak_id: Optional[str] = None
-    # Basename of a separate arRPC server process, when the client runs one.
-    server_process: Optional[str] = None
+    # Linux: commands on PATH and fixed install paths.
+    linux_commands: Tuple[str, ...]
+    linux_paths: Tuple[str, ...]
+    flatpak_id: Optional[str]
+    # Windows: folder under %LOCALAPPDATA% holding Update.exe, and the app's exe.
+    windows_folder: str
+    windows_exe: str
+    # Lowercase process names of the app's processes, on either OS.
+    process_names: Tuple[str, ...]
 
 
 CLIENTS: Tuple[ClientSpec, ...] = (
     ClientSpec(
-        key="vesktop",
-        name="Vesktop",
-        binaries=("vesktop",),
-        native_paths=("/opt/vesktop/vesktop", "/usr/lib/vesktop/vesktop"),
-        process_marker="vesktop",
-        config_dir="vesktop",
-        rich_presence=_vesktop_rich_presence,
-        rich_presence_hint="Settings > Vesktop Settings > Rich Presence",
-        database_files=(
-            "/opt/vesktop/resources/app.asar",
-            "/usr/lib/vesktop/app.asar",
-            "/usr/lib/vesktop/resources/app.asar",
-            "/usr/share/vesktop/app.asar",
-        ),
-        flatpak_id="dev.vencord.Vesktop",
+        key="discord",
+        name="Discord",
+        linux_commands=("discord",),
+        linux_paths=("/opt/discord/Discord", "/usr/share/discord/Discord"),
+        flatpak_id="com.discordapp.Discord",
+        windows_folder="Discord",
+        windows_exe="Discord.exe",
+        process_names=("discord", "discord.exe"),
     ),
     ClientSpec(
-        key="equibop",
-        name="Equibop",
-        binaries=("equibop",),
-        native_paths=("/usr/lib/equibop/equibop", "/opt/Equibop/equibop", "/opt/equibop/equibop"),
-        process_marker="equibop",
-        config_dir="equibop",
-        rich_presence=_equibop_rich_presence,
-        rich_presence_hint="Settings > Equibop Settings > Rich Presence (built-in arRPC)",
-        database_files=(
-            "/usr/lib/equibop/arrpc/arrpc",
-            "/opt/Equibop/resources/arrpc/arrpc",
-            "/usr/lib/equibop/app.asar",
-        ),
-        server_process="arrpc",
+        key="discord-ptb",
+        name="Discord PTB",
+        linux_commands=("discord-ptb",),
+        linux_paths=("/opt/discord-ptb/DiscordPTB",),
+        flatpak_id=None,
+        windows_folder="DiscordPTB",
+        windows_exe="DiscordPTB.exe",
+        process_names=("discordptb", "discordptb.exe"),
+    ),
+    ClientSpec(
+        key="discord-canary",
+        name="Discord Canary",
+        linux_commands=("discord-canary",),
+        linux_paths=("/opt/discord-canary/DiscordCanary",),
+        flatpak_id="com.discordapp.DiscordCanary",
+        windows_folder="DiscordCanary",
+        windows_exe="DiscordCanary.exe",
+        process_names=("discordcanary", "discordcanary.exe"),
     ),
 )
+
+# Clients that can't progress play quests; recognized only to warn about them.
+UNSUPPORTED_CLIENTS = {"vesktop": "Vesktop", "equibop": "Equibop", "armcord": "ArmCord", "legcord": "Legcord"}
 
 
 @dataclass
 class ClientStatus:
-    """Snapshot of one client's installation and runtime state."""
+    """Snapshot of one Discord build's installation and runtime state."""
 
     spec: ClientSpec
     install: Optional[str]  # "native", "flatpak" or None
     command: Optional[List[str]]
     pid: Optional[int]
-    rich_presence: Optional[bool]  # None when unknown
 
     @property
     def running(self) -> bool:
-        """Whether the client's main process is running."""
+        """Whether the app's main process is running."""
         return self.pid is not None
 
     @property
     def ready(self) -> bool:
-        """Whether hooks started now will be detected."""
-        return self.install == "native" and self.running and self.rich_presence is True
+        """Whether hooks started now can be detected."""
+        return self.install == "native" and self.running
 
     def problems(self) -> List[str]:
-        """Plain-language list of things preventing detection."""
+        """Plain-language list of things preventing quest progress."""
         name = self.spec.name
         issues: List[str] = []
         if self.install is None:
-            issues.append(f"{name} is not installed (or not found in PATH).")
+            issues.append(f"{name} is not installed.")
         elif self.install == "flatpak":
             issues.append(
-                f"Flatpak {name} runs in its own process sandbox and can't see games "
-                "started outside it. Install the native package instead (distro "
-                "package, .deb, .rpm or AppImage)."
+                f"Flatpak {name} runs in a sandbox that can't see games started outside it. "
+                "Install the native package instead (e.g. `sudo pacman -S discord`)."
             )
         if self.install and not self.running:
-            issues.append(f"{name} is not running.")
-        if self.rich_presence is False:
-            issues.append(
-                f"Rich Presence (arRPC) is off. Turn it on in {name}: "
-                f"{self.spec.rich_presence_hint}, then restart {name}."
-            )
-        elif self.rich_presence is None and self.running:
-            issues.append(
-                f"Can't tell whether {name}'s arRPC is on. If games don't show up, "
-                f"check {self.spec.rich_presence_hint}."
-            )
+            issues.append(f"{name} is not running. Start it and log in.")
         return issues
 
 
-def find_install(spec: ClientSpec) -> Tuple[Optional[str], Optional[List[str]]]:
-    """Locate a client.
-
-    Returns:
-        tuple: (install kind, launch command) or (None, None).
-    """
-    for binary in spec.binaries:
-        found = shutil.which(binary)
+def _find_linux(spec: ClientSpec) -> Tuple[Optional[str], Optional[List[str]]]:
+    for command in spec.linux_commands:
+        found = shutil.which(command)
         if found:
             return "native", [found]
-    for path in spec.native_paths:
+    for path in spec.linux_paths:
         if os.access(path, os.X_OK):
             return "native", [path]
     flatpak = shutil.which("flatpak")
@@ -171,82 +134,70 @@ def find_install(spec: ClientSpec) -> Tuple[Optional[str], Optional[List[str]]]:
     return None, None
 
 
-def is_main_process(spec: ClientSpec, argv: List[str]) -> bool:
-    """Whether ``argv`` belongs to the client's main (not helper) process."""
-    if not argv or not argv[0] or any(arg.startswith("--type=") for arg in argv[1:]):
-        return False
-    if Path(argv[0]).name.lower() == spec.process_marker:
-        return True
-    # Clients run by a system Electron: "electron43 /usr/lib/equibop/app.asar ..."
-    return len(argv) > 1 and argv[1].endswith(".asar") and spec.process_marker in argv[1].lower()
+def _find_windows(spec: ClientSpec) -> Tuple[Optional[str], Optional[List[str]]]:
+    base = local_app_data()
+    if base is None:
+        return None, None
+    updater = base / spec.windows_folder / "Update.exe"
+    if updater.is_file():
+        return "native", [str(updater), "--processStart", spec.windows_exe]
+    return None, None
 
 
-def is_server_process(spec: ClientSpec, argv: List[str]) -> bool:
-    """Whether ``argv`` is the client's separate arRPC server."""
-    if not spec.server_process or not argv:
-        return False
-    exe = argv[0].lower()
-    return Path(exe).name == spec.server_process and spec.process_marker in exe
+def find_install(spec: ClientSpec) -> Tuple[Optional[str], Optional[List[str]]]:
+    """Locate a Discord build.
+
+    Returns:
+        tuple: (install kind, launch command) or (None, None).
+    """
+    return _find_windows(spec) if IS_WINDOWS else _find_linux(spec)
+
+
+def _process_matches(spec: ClientSpec, name: str, exe: Optional[str]) -> bool:
+    candidates = {name.lower()}
+    if exe:
+        candidates.add(Path(exe).name.lower())
+    return any(candidate in spec.process_names for candidate in candidates)
 
 
 def find_main_pid(spec: ClientSpec) -> Optional[int]:
-    """PID of the client's main process, if it is running."""
-    for pid in iter_pids():
-        if is_main_process(spec, read_argv(pid)):
-            return pid
-    return None
+    """PID of the app's main process (the oldest one with its name), if running."""
+    pids = [
+        info.pid
+        for info in iter_processes()
+        if _process_matches(spec, info.name, info.exe)
+        and not any(arg.startswith("--type=") for arg in info.argv[1:])
+    ]
+    return min(pids) if pids else None
 
 
-def server_running(spec: ClientSpec) -> bool:
-    """Whether the client's separate arRPC server process is running."""
-    return any(is_server_process(spec, read_argv(pid)) for pid in iter_pids())
-
-
-def read_settings(spec: ClientSpec) -> Optional[dict]:
-    """The client's own settings.json, or None when it can't be read."""
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    paths = [config_home / spec.config_dir / "settings.json"]
-    if spec.flatpak_id:
-        paths.append(
-            Path.home() / ".var" / "app" / spec.flatpak_id / "config" / spec.config_dir / "settings.json"
-        )
-    for path in paths:
-        if path.exists():
-            data = read_json(path)
-            return data if isinstance(data, dict) else None
-    return None
-
-
-def read_rich_presence(spec: ClientSpec, running: bool) -> Optional[bool]:
-    """Whether the client's arRPC is on: from settings, else from its server process."""
-    settings = read_settings(spec)
-    decided = spec.rich_presence(settings) if settings is not None else None
-    if decided is None and running and spec.server_process and server_running(spec):
-        return True
-    return decided
+def running_unsupported_clients() -> List[str]:
+    """Names of browser-based clients that are running (they can't progress quests)."""
+    found = set()
+    for info in iter_processes():
+        # The process name, its binary, or an app.asar path for clients run by a system Electron.
+        texts = [info.name.lower(), (info.exe or "").lower()]
+        texts += [arg.lower() for arg in info.argv[:2] if arg.endswith(".asar")]
+        for key, label in UNSUPPORTED_CLIENTS.items():
+            if any(key in text for text in texts):
+                found.add(label)
+    return sorted(found)
 
 
 def get_status(spec: ClientSpec) -> ClientStatus:
-    """Collect one client's installation and runtime state."""
+    """Collect one build's installation and runtime state."""
     install, command = find_install(spec)
-    pid = find_main_pid(spec)
-    return ClientStatus(
-        spec=spec,
-        install=install,
-        command=command,
-        pid=pid,
-        rich_presence=read_rich_presence(spec, pid is not None),
-    )
+    return ClientStatus(spec=spec, install=install, command=command, pid=find_main_pid(spec))
 
 
 def get_statuses() -> List[ClientStatus]:
-    """Status of every supported client that is installed or running."""
+    """Status of every Discord build that is installed or running."""
     statuses = [get_status(spec) for spec in CLIENTS]
     return [status for status in statuses if status.install or status.running]
 
 
 def primary(statuses: List[ClientStatus]) -> Optional[ClientStatus]:
-    """The client to work with: ready, else running, else installed."""
+    """The build to work with: ready, else running, else installed."""
     for check in (lambda s: s.ready, lambda s: s.running, lambda s: True):
         for status in statuses:
             if check(status):
@@ -254,37 +205,20 @@ def primary(statuses: List[ClientStatus]) -> Optional[ClientStatus]:
     return None
 
 
-# --- launching -------------------------------------------------------------------
-
-
-def launch(status: ClientStatus, paths: AppPaths) -> bool:
-    """Start the client detached, capturing its output for detection checks.
-
-    Returns:
-        bool: True if the client process was started.
-    """
+def launch(status: ClientStatus) -> bool:
+    """Start the app detached. Returns True if it was started."""
     if not status.command:
         return False
-    log_file = paths.client_log(status.spec.key)
     try:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "wb") as log:
-            # The client must outlive veskquest; pylint wants a `with` otherwise.
-            proc = subprocess.Popen(  # pylint: disable=consider-using-with
-                status.command,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        # Discord must outlive veskquest; pylint wants a `with` otherwise.
+        subprocess.Popen(status.command, **detached_kwargs())  # pylint: disable=consider-using-with
     except OSError:
         return False
-    write_json_atomic(paths.client_launch_record(status.spec.key), {"pid": proc.pid, "started": time.time()})
     return True
 
 
-def wait_for_start(spec: ClientSpec, timeout: float = 15.0) -> Optional[int]:
-    """Wait until the client's main process appears; returns its PID."""
+def wait_for_start(spec: ClientSpec, timeout: float = 30.0) -> Optional[int]:
+    """Wait until the app's main process appears; returns its PID."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         pid = find_main_pid(spec)
@@ -292,22 +226,3 @@ def wait_for_start(spec: ClientSpec, timeout: float = 15.0) -> Optional[int]:
             return pid
         time.sleep(0.5)
     return None
-
-
-def restart(status: ClientStatus, paths: AppPaths) -> bool:
-    """Quit the running client and start it again through veskquest.
-
-    Returns:
-        bool: True if the client was started again.
-    """
-    if status.pid is not None:
-        try:
-            os.kill(status.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-        deadline = time.time() + 15
-        while find_main_pid(status.spec) is not None and time.time() < deadline:
-            time.sleep(0.3)
-        if find_main_pid(status.spec) is not None:
-            return False
-    return launch(status, paths)
