@@ -63,6 +63,15 @@ class History:
             self._save()
         return entry
 
+    def _next_timestamp(self) -> float:
+        """Now, but always later than every entry so far.
+
+        Windows' clock ticks about every 15 ms, so two games recorded in quick
+        succession would otherwise tie and could swap places in the list.
+        """
+        latest = max((entry.last_used for entry in self._entries), default=0.0)
+        return max(time.time(), latest + 0.001)
+
     def record(
         self,
         name: str,
@@ -71,7 +80,7 @@ class History:
         duration_minutes: Optional[int] = None,
     ) -> HistoryEntry:
         """Remember a launched game, moving it to the top of the list."""
-        change: Dict[str, Any] = {"name": name, "last_used": time.time()}
+        change: Dict[str, Any] = {"name": name, "last_used": self._next_timestamp()}
         if duration_minutes:
             change["duration_minutes"] = duration_minutes
         return self._update(path, arguments, change, create_name=name)

@@ -70,3 +70,12 @@ def test_default_duration_is_remembered_and_other_keys_kept(tmp_path):
     assert json.loads(path.read_text())["theme"] == "dark"
     path.write_text(json.dumps({"duration_minutes": True}))
     assert Settings(path).duration_minutes == DEFAULT_DURATION_MINUTES
+
+
+def test_entries_recorded_in_the_same_clock_tick_keep_their_order(tmp_path, monkeypatch):
+    """Regression (seen on Windows): equal timestamps made the recent list order random."""
+    monkeypatch.setattr("veskquest.services.history.time.time", lambda: 1000.0)
+    history = History(tmp_path / "history.json")
+    for name in ("A", "B", "C"):
+        history.record(name, f"{name.lower()}.exe")
+    assert [e.name for e in History(tmp_path / "history.json").entries()] == ["C", "B", "A"]
