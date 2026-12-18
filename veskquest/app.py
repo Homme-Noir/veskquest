@@ -59,6 +59,7 @@ def build_services(
         decisions=decisions,
         cli_minutes=cli_minutes,
         notify=notify,
-        exact=exact,
+        # --exact wins for this run; otherwise the saved choice applies.
+        exact=exact or not settings.relaxed,
     )
     return Services(paths, hooks, history, settings, queue, clients, finder, launcher, reporter)

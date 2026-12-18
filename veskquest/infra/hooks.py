@@ -83,17 +83,18 @@ def build_hook_args(game_name: str, ends_at: int, duration: int, notifier: Optio
     ]
 
 
-def parse_hook_args(argv: Sequence[str]) -> Optional[Tuple[int, str, float]]:
-    """(ends_at, game name, sleep counter at start) from a hook's command line."""
+def parse_hook_args(argv: Sequence[str]) -> Optional[Tuple[int, str, float, int]]:
+    """(ends_at, game name, sleep counter at start, total seconds) from a hook's command line."""
     if len(argv) < 7 or argv[1] != HOOK_FLAG:
         return None
     try:
         ends_at = int(argv[2])
+        duration = int(argv[3])
         suspended_at_start = float(argv[4])
         name = bytes.fromhex(argv[5]).decode("utf-8")
     except ValueError:
         return None
-    return ends_at, name, suspended_at_start
+    return ends_at, name, suspended_at_start, duration
 
 
 def windows_argv0(exe_name: str) -> str:
@@ -113,6 +114,8 @@ class Hook:
     style: str = STYLE_COPY
     # Sleep counter when the hook started; time asleep since then is added back.
     suspended_at_start: float = 0.0
+    # How long the hook was started for (0 if unknown), for progress bars.
+    duration_seconds: int = 0
     # Set for hooks started by this process; None for hooks found from other runs.
     process: Optional["subprocess.Popen[bytes]"] = field(default=None, repr=False)
 
@@ -121,6 +124,13 @@ class Hook:
         """Seconds until the hook exits on its own (time asleep doesn't count)."""
         slept = max(0.0, suspended_seconds() - self.suspended_at_start)
         return max(0, int(self.ends_at + slept - time.time()))
+
+    @property
+    def progress(self) -> float:
+        """Fraction of the run done, 0 to 1 (0 when the total isn't known)."""
+        if self.duration_seconds <= 0:
+            return 0.0
+        return min(1.0, max(0.0, 1 - self.remaining_seconds / self.duration_seconds))
 
     @property
     def owned(self) -> bool:
@@ -304,6 +314,7 @@ class HookManager:
             str(target_file),
             style=style,
             suspended_at_start=float(hook_args[3]),
+            duration_seconds=duration_seconds,
             process=proc,
         )
         self._check_started(hook)
@@ -344,7 +355,7 @@ class HookManager:
         folder, _, binary = relative.rpartition("/")
         if binary == WINE_LOADER and folder.endswith(WINE_SUFFIX):
             relative, style = folder[: -len(WINE_SUFFIX)], STYLE_WINE
-        ends_at, name, suspended_at_start = parsed
+        ends_at, name, suspended_at_start, duration = parsed
         return Hook(
             name,
             relative.lower(),
@@ -353,6 +364,7 @@ class HookManager:
             info.exe or "",
             style=style,
             suspended_at_start=suspended_at_start,
+            duration_seconds=duration,
         )
 
     def discover(self) -> List[Hook]:

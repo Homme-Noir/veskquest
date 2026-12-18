@@ -17,8 +17,8 @@ from .queue import QuestQueue
 from .settings import Settings
 
 DETECTION_HINT = (
-    "Discord scans for games every few seconds: check that your profile shows it as playing, "
-    "and that the quest's progress moves."
+    "Discord checks for games every few seconds. Your profile should show it as playing, "
+    "and the quest's progress bar should start moving within a few minutes."
 )
 
 
@@ -129,11 +129,10 @@ class Launcher:
                 target.name, exe.path, minutes * 60 + extra, exe.arguments, style=style
             )
         except (HookError, ValueError) as err:
-            self.reporter.error(f"Couldn't start the hook: {err}")
+            self.reporter.error(f"Couldn't start {target.name}: {err}")
             return None
         self.reporter.success(
-            f"Launched hook '{hook.executable}' (PID {hook.pid}) for '{hook.name}', "
-            f"{minutes} min{describe_extra(extra)}."
+            f"Started {hook.name} for {minutes} min{describe_extra(extra)} (runs as {hook.executable})."
         )
         return hook
 

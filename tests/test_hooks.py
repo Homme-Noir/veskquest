@@ -110,6 +110,7 @@ def test_hook_args_round_trip_odd_names():
     for name in ("Game; with 'quotes'\nand newline", "Pokémon™", "[/] markup", ""):
         argv = ["x", *build_hook_args(name, 1730000000, 900, None), "-extra"]
         assert parse_hook_args(argv)[:2] == (1730000000, name)
+        assert parse_hook_args(argv)[3] == 900
     assert parse_hook_args(["x", "--veskquest-hook", "nope", "1", "0", "zz", "-"]) is None
     assert parse_hook_args(["python", "-c", "pass"]) is None
 

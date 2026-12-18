@@ -71,21 +71,18 @@ Accept the quest in Discord first, then start the matching game here.
 
 ### Interactive menu
 
-Run veskquest with no arguments (or double-click it on Windows).
+Run veskquest with no arguments (or double-click it on Windows). Home shows whether Discord is ready, what's playing (with a progress bar and time left) and what's queued, then four choices:
 
-1. **Search:** look up a game (e.g. `Warframe`) and pick it.
-2. **Paste:** copy the game's name, or the quest's "Play *Game* for 15 minutes" line, then press 2. An exact match starts right away, using the quest's minutes.
-3. **Recent & favorites:** pick a number to relaunch. `q2` queues entry 2, `f2` stars it, `d2` sets how many minutes it runs.
-4. **Manual:** type any executable name yourself (e.g. `CustomApp.exe`).
-5. **Now playing & queue:** the game playing now (time left) and the games waiting. `s` stops the current game (the next queued one then starts), `a`/`p` queue a game by search or from the clipboard, `c` clears the waiting games, `x` stops everything.
-6. **Default duration:** how long new games run (30 min unless you change it; most quests need 15).
-7. **Discord status:** whether Discord is installed and running; starts it for you.
-s. **Stream quest helper:** starts the game and opens a small window titled after it. Join a voice channel, share that window. It closes when the timer ends. (On Hyprland it opens on a hidden special workspace.)
-0. **Exit:** asks whether to keep this session's games running. The queue always keeps going.
+1. **Start a quest.** One box for everything: type the game's name, a recent game's number, or an exact `.exe` name, or just press **Enter** to use the quest text you copied from Discord ("Play *Game* for 15 minutes" starts the right game with the right minutes). A card then shows what will run and for how long. **Enter** starts it, or adds it to the queue if something is already playing. `q` queues it anyway, `s` starts it anyway, `w` adds a small window to screen-share for stream quests (on Hyprland it opens on a hidden special workspace), `m` changes the minutes (remembered for that game), `e` picks another of the game's `.exe` files.
+2. **Watch progress.** Live progress bars for what's playing and what's next. It tells you when everything has finished and it's time to claim the rewards. Ctrl+C goes back; the games keep running.
+3. **Queue.** The waiting games, numbered. Type a number to remove that game. `a` adds one, `s` stops what's playing (the queue moves on), `c` clears the waiting games, `x` stops everything.
+4. **Settings.** Minutes per quest (15 unless you change it), extra time and breaks on or off (saved), and the Discord app's status, with an offer to start it.
+
+`d` starts Discord when it isn't running, `?` explains how it all works, and `q` quits. Games keep running after you quit unless you say otherwise; the queue always keeps going.
 
 **How long a game runs**, in order of priority: minutes from pasted quest text, then `--duration`, then the time remembered for that game, then your default.
 
-**A little slack, on by default.** Each run lasts a random 1 to 5 minutes longer than set (so a 16-minute run ends somewhere between 17 and 21 minutes), and the queue rests a random 3 to 10 minutes between games. This keeps runs from being identical back-to-back blocks and leaves a margin over the quest's 15 minutes. It doesn't make veskquest safe or invisible to Discord: see the account-risk section. Use `--exact` to turn both off.
+**A little slack, on by default.** Each run lasts a random 1 to 5 minutes longer than set (so a 16-minute run ends somewhere between 17 and 21 minutes), and the queue rests a random 3 to 10 minutes between games. This keeps runs from being identical back-to-back blocks and leaves a margin over the quest's 15 minutes. It doesn't make veskquest safe or invisible to Discord: see the account-risk section. Turn both off in Settings, or for one run with `--exact`.
 
 ### Commands
 

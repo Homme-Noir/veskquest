@@ -4,7 +4,7 @@
 
 import pytest
 
-from veskquest.domain.durations import resolve_minutes
+from veskquest.domain.durations import DEFAULT_DURATION_MINUTES, resolve_minutes
 from veskquest.domain.executables import extract_executables, sanitize_executable_path
 from veskquest.domain.matching import fallback_queries, is_exact_match, rank_games, roblox_experience
 from veskquest.domain.models import GameExecutable, HistoryEntry, QueueItem
@@ -113,7 +113,7 @@ def test_resolve_minutes_priority():
     assert resolve_minutes(None, 20, 25, 30) == 20
     assert resolve_minutes(None, None, 25, 30) == 25
     assert resolve_minutes(None, None, None, 30) == 30
-    assert resolve_minutes(0, -1, None, 0) == 30  # nonsense values fall through
+    assert resolve_minutes(0, -1, None, 0) == DEFAULT_DURATION_MINUTES  # nonsense falls through
 
 
 def test_queue_item_validation():

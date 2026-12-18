@@ -5,7 +5,8 @@ from __future__ import annotations
 import random
 from typing import Optional, Tuple
 
-DEFAULT_DURATION_MINUTES = 30
+# Quests ask for 15 minutes; the random extra time (below) adds the margin.
+DEFAULT_DURATION_MINUTES = 15
 
 # Unless --exact is used, each run lasts a little longer than asked, and the
 # queue rests between games, so sessions aren't identical back-to-back blocks.

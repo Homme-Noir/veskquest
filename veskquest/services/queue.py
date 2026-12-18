@@ -120,6 +120,26 @@ class QuestQueue:
                 data["last_error"] = None
         return needs_runner
 
+    def resume(self, notify: bool = True) -> bool:
+        """Start a runner for waiting games if none is working on them.
+
+        Returns:
+            bool: True if a runner was started.
+        """
+        with self._locked() as data:
+            if not data["items"] or runner_alive(data["runner_pid"]):
+                return False
+            data["runner_pid"] = self._spawn(notify)
+            data["last_error"] = None
+        return True
+
+    def remove(self, index: int) -> Optional[QueueItem]:
+        """Drop the waiting item at ``index`` (0 = next up); None if there's no such item."""
+        with self._locked() as data:
+            if not 0 <= index < len(data["items"]):
+                return None
+            return QueueItem.from_dict(data["items"].pop(index))
+
     def clear(self) -> int:
         """Drop every waiting item (the current game keeps running).
 

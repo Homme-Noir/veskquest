@@ -1,18 +1,39 @@
-"""The interactive menu: one handler per entry, all real work done by services."""
+"""The interactive menu: screens come from ``screens``, real work from the services.
+
+Flow: Home → Start a quest → (search / clipboard / recent / .exe) → confirm
+card → start (then Watch progress) or queue. Queue, Settings and Help hang
+off Home. Every screen redraws in place; messages from the last step are
+shown again on the next screen so nothing scrolls away unread.
+"""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import dataclasses
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from rich.console import Group
+from rich.live import Live
 
 from ..app import Services
-from ..domain.models import GameExecutable, Target
+from ..domain.executables import sanitize_executable_path
+from ..domain.models import GameExecutable, HistoryEntry, Target
 from ..infra import clients
 from ..infra.hooks import Hook
-from ..services.clipboard_input import Pasted, read_pasted
+from ..services.clipboard_input import read_pasted
 from . import console as ui
+from . import screens
 
 App = Dict[str, Any]
-MAX_LISTED = 10
+MAX_LISTED = 9
+MAX_RECENT = 5
+BACK = ("b", "back")
+
+
+def looks_like_exe(text: str) -> bool:
+    """Whether typed text is an executable name rather than a game to search for."""
+    lowered = text.lower()
+    return lowered.endswith(".exe") or "/" in text or "\\" in text
 
 
 class Menu:
@@ -22,274 +43,403 @@ class Menu:
         self.s = services
         self.report = services.reporter
 
-    # --- picking games -------------------------------------------------------
+    # --- helpers ----------------------------------------------------------------
 
-    def read_pasted(self) -> Optional[Pasted]:
-        """(game name, quest minutes) from the clipboard, or None."""
-        return read_pasted(self.report)
+    def _notices(self) -> List[screens.Notice]:
+        take: Optional[Callable[[], List[screens.Notice]]] = getattr(self.report, "take_notices", None)
+        return take() if take else []
+
+    def _show(self, renderable: Any) -> None:
+        """Draw a screen with the last step's messages under it."""
+        ui.show(renderable)
+        shown = screens.notices(self._notices())
+        if shown is not None:
+            ui.console.print(shown)
+            ui.console.print()
+
+    def _playing(self) -> List[Hook]:
+        self.s.launcher.refresh_running()
+        return list(self.s.hooks.active.values())
+
+    def _pick(self, prompt: str, valid: Sequence[str], default: str = "") -> str:
+        """Ask until the answer is one of ``valid`` (Enter gives ``default``)."""
+        while True:
+            answer = ui.ask(prompt).lower()
+            if not answer and default:
+                return default
+            if answer in valid:
+                return answer
+            keys = ", ".join(k for k in valid if k)
+            ui.console.print(ui.plain(f"Type one of: {keys}", screens.WARN))
+
+    def _target_for_exe(self, text: str, minutes: Optional[int] = None) -> Optional[Target]:
+        try:
+            path = sanitize_executable_path(text)
+        except ValueError as err:
+            self.report.error(str(err))
+            return None
+        return Target(path.rsplit("/", 1)[-1], GameExecutable(path), minutes)
+
+    # --- home -------------------------------------------------------------------
+
+    def home(self) -> str:
+        """Draw Home and return the chosen key."""
+        for finished in self.s.hooks.prune_finished():
+            self.report.success(f"{finished.name} finished.")
+        ctx = self.s.clients
+        ctx.refresh()
+        hooks = self._playing()
+        state = self.s.queue.state()
+        ui.show(screens.home(ctx.client, ctx.unsupported_running, hooks, state, self._notices()))
+        valid = ["1", "2", "3", "4", "?", "q"]
+        if ctx.client is not None and ctx.client.install and not ctx.client.running:
+            valid.append("d")
+        return self._pick("Choose:", valid, default="1")
+
+    # --- start a quest ----------------------------------------------------------
+
+    def start_quest(self, queue: bool = False) -> None:
+        """One entry point for every way of naming a game."""
+        recent = self.s.history.entries()[:MAX_RECENT]
+        self._show(screens.start_prompt(recent))
+        answer = ui.ask("Game, recent number, or Enter for copied text (b = back):")
+        if answer.lower() in BACK:
+            return
+        target = self._target_from_answer(answer, recent)
+        if target is not None:
+            self.confirm_and_go(target, queue)
+
+    def _target_from_answer(self, answer: str, recent: Sequence[HistoryEntry]) -> Optional[Target]:
+        if not answer:
+            pasted = read_pasted(self.report)
+            if pasted is None:
+                return None
+            return self.pick_game(pasted[0], pasted[1], from_clipboard=True)
+        if answer.isdigit() and 1 <= int(answer) <= len(recent):
+            entry = recent[int(answer) - 1]
+            return Target(entry.name, GameExecutable(entry.path, entry.arguments))
+        if looks_like_exe(answer):
+            return self._target_for_exe(answer)
+        return self.pick_game(answer)
 
     def pick_game(
         self, query: str, minutes: Optional[int] = None, from_clipboard: bool = False
     ) -> Optional[Target]:
-        """Search and let the user choose; clipboard text with an exact match starts right away."""
+        """Search until a game is picked or the user backs out.
+
+        Copied quest text with an unambiguous match skips the list.
+        """
         finder = self.s.finder
-        outcome = finder.find(query)
-        if not outcome.results:
+        while True:
+            ui.show(Group(screens.header("Start a quest"), ""))
+            outcome = finder.find(query)
+            if outcome.results and from_clipboard:
+                target, confident = finder.auto_target(outcome, minutes, from_clipboard=True)
+                if confident:
+                    if target:
+                        self.report.success(f"Matched '{target.name}'.")
+                    return target
+            from_clipboard = False
+            shown = outcome.results[:MAX_LISTED]
+            if shown:
+                rows = [
+                    (str(app.get("name")), next(iter(finder.ranked_executables(app)), None)) for app in shown
+                ]
+                ui.console.print(screens.search_results(outcome.used_query, rows, len(outcome.results)))
+                answer = ui.ask("Number to pick, or a new search (Enter = back):")
+            else:
+                answer = ui.ask("Try another name, or an exact .exe (Enter = back):")
+            if not answer or answer.lower() in BACK:
+                return None
+            if shown and answer.isdigit():
+                chosen = self._choose_result(shown, int(answer), minutes)
+                if chosen is not None:
+                    return chosen
+                continue
+            if looks_like_exe(answer):
+                return self._target_for_exe(answer, minutes)
+            query = answer
+
+    def _choose_result(self, shown: List[App], number: int, minutes: Optional[int]) -> Optional[Target]:
+        if not 1 <= number <= len(shown):
+            self.report.warn(f"Pick a number from 1 to {len(shown)}.")
             return None
-        if from_clipboard:
-            target, confident = finder.auto_target(outcome, minutes, from_clipboard=True)
-            if confident:
-                if target:
-                    self.report.success(f"Matched '{target.name}'.")
-                return target
-        app = self._choose_from_list(outcome.results)
-        if app is None:
-            return None
-        exes = finder.ranked_executables(app)
+        app = shown[number - 1]
+        exes = self.s.finder.ranked_executables(app)
         if not exes:
-            finder.report_unspoofable(app)
+            self.s.finder.report_unspoofable(app)
             return None
-        chosen, alternatives = self._choose_executable(exes)
-        return Target(str(app.get("name")), chosen, minutes, alternatives)
+        return Target(str(app.get("name")), exes[0], minutes, exes[1:])
 
-    def _choose_from_list(self, results: List[App]) -> Optional[App]:
-        """Show up to ten matches and return the one picked."""
-        shown = results[:MAX_LISTED]
-        plural = "match" if len(results) == 1 else "matches"
-        ui.console.print(f"\n[green]Found {len(results)} {plural}:[/green]")
-        for idx, app in enumerate(shown, start=1):
-            exes = self.s.finder.ranked_executables(app)
-            parts: List[ui.Part] = [f"[{idx}] ", (str(app.get("name")), "bold")]
-            if not exes:
-                parts.append((" (no PC executable, can't be spoofed)", "dim red"))
-            else:
-                # The executable tells apart entries with the same name.
-                parts.append((f" {exes[0].path}", "dim"))
-            ui.console.print(ui.line(*parts))
-        answer = ui.ask("Select game number (or press Enter to cancel):")
-        if not answer.isdigit():
-            return None
-        if not 1 <= int(answer) <= len(shown):
-            self.report.error("Invalid selection.")
-            return None
-        return shown[int(answer) - 1]
-
-    def _choose_executable(self, ranked: List[GameExecutable]) -> Tuple[GameExecutable, List[GameExecutable]]:
-        """Let the user pick an executable; the default keeps the others as fallbacks."""
-        if len(ranked) == 1:
-            return ranked[0], []
-        ui.console.print("[cyan]Multiple executables available:[/cyan]")
-        for idx, exe in enumerate(ranked, start=1):
-            default = " (default)" if idx == 1 else ""
-            ui.console.print(ui.line(f"  [{idx}] {exe}", (default, "green")))
-        answer = ui.ask("Select binary index (Enter for default):")
-        if answer.isdigit() and 1 <= int(answer) <= len(ranked):
-            return ranked[int(answer) - 1], []  # respect an explicit choice
-        return ranked[0], ranked[1:]
-
-    def _dispatch(self, target: Optional[Target], queue: bool) -> None:
-        if target is None:
-            return
-        if queue:
-            self.s.launcher.enqueue(target)
-        else:
-            self.s.launcher.launch(target)
-
-    # --- menu handlers -----------------------------------------------------------
-
-    def handle_search(self, queue: bool = False) -> None:
-        """Search for a game and launch (or queue) it."""
-        query = ui.ask("Search game name (e.g. Warframe, Genshin, Marathon):")
-        if query:
-            self._dispatch(self.pick_game(query), queue)
-
-    def handle_paste(self, queue: bool = False) -> None:
-        """Launch (or queue) the game whose name or quest text is copied."""
-        pasted = self.read_pasted()
-        if pasted:
-            self._dispatch(self.pick_game(pasted[0], pasted[1], from_clipboard=True), queue)
-
-    def handle_stream(self) -> None:
-        """Start a game plus a window to screen-share, for stream quests."""
-        query = ui.ask("Game name for the stream quest (Enter = use clipboard):")
-        minutes: Optional[int] = None
-        from_clipboard = not query
-        if from_clipboard:
-            pasted = self.read_pasted()
-            if not pasted:
+    def confirm_and_go(self, target: Target, queue: bool = False) -> None:
+        """Show what will happen; start, queue, or adjust it first."""
+        while True:
+            playing = sorted({hook.name for hook in self._playing()})
+            minutes = self.s.launcher.resolve_minutes(target)
+            card = screens.confirm_card(
+                target.name,
+                exe=target.exe,
+                minutes=minutes,
+                relaxed=not self.s.launcher.exact,
+                playing=playing,
+                alternatives=len(target.alternatives),
+                queue_first=queue,
+            )
+            self._show(Group(screens.header("Start a quest"), "", card))
+            queue_first = queue or bool(playing)
+            valid = ["s" if queue_first else "q", "w", "m", "b"] + (["e"] if target.alternatives else [])
+            choice = self._pick("Choose:", valid, default="enter")
+            if choice == "b":
                 return
-            query, minutes = pasted
-        target = self.pick_game(query, minutes, from_clipboard=from_clipboard)
-        if target:
-            self.s.launcher.launch(target, stream=True)
-
-    def handle_recent(self) -> None:
-        """Relaunch, queue, favorite or re-time a recent game."""
-        entries = self.s.history.entries()
-        ui.display_history(entries, self.s.settings.duration_minutes)
-        if not entries:
-            return
-        choice = ui.ask(
-            "Number to launch, q<n> to queue, f<n> to (un)favorite, d<n> to set minutes (Enter to go back):"
-        ).lower()
-        action = choice[0] if choice[:1] in {"q", "f", "d"} else ""
-        number = choice[len(action) :].strip()
-        if not number.isdigit() or not 1 <= int(number) <= len(entries):
-            if choice:
-                self.report.error("Invalid selection.")
+            if choice == "m":
+                target = self._ask_minutes(target)
+                continue
+            if choice == "e":
+                target = self._choose_exe(target)
+                continue
+            self._notices()  # what's next replaces the search chatter
+            if choice == "q" or (choice == "enter" and queue_first):
+                self.s.launcher.enqueue(target)
+                return
+            if self.s.launcher.launch(target, stream=choice == "w"):
+                self.watch()
             return
 
-        entry = entries[int(number) - 1]
-        if action == "f":
-            state = "added to" if self.s.history.toggle_favorite(entry) else "removed from"
-            self.report.success(f"{entry.name} {state} favorites.")
-        elif action == "d":
-            answer = ui.ask(f"Minutes for {entry.name}'s quest:")
-            if answer.isdigit() and int(answer) > 0:
-                self.s.history.set_duration(entry, int(answer))
-                self.report.success(f"{entry.name} will run for {answer} min.")
-            else:
-                self.report.error("Enter a whole number of minutes above 0.")
-        else:
-            self._dispatch(Target(entry.name, GameExecutable(entry.path, entry.arguments)), action == "q")
+    def _ask_minutes(self, target: Target) -> Target:
+        answer = ui.ask(f"Minutes for {target.name} (most quests need 15):")
+        if answer.isdigit() and int(answer) > 0:
+            return dataclasses.replace(target, minutes=int(answer))
+        if answer:
+            self.report.warn("Enter a whole number of minutes above 0.")
+        return target
 
-    def handle_manual(self) -> None:
-        """Spoof an executable name typed by hand."""
-        exe_name = ui.ask("Enter exact executable name (e.g. Game.exe):")
-        if exe_name:
-            self.s.launcher.launch(Target(exe_name, GameExecutable(exe_name)))
+    def _choose_exe(self, target: Target) -> Target:
+        options = target.executables
+        for idx, exe in enumerate(options, start=1):
+            ui.console.print(
+                ui.line(
+                    (f"  {idx}  ", screens.KEY),
+                    (exe.path, ""),
+                    ("  (current)" if idx == 1 else "", screens.MUTED),
+                )
+            )
+        answer = ui.ask("Which one? (Enter = keep current):")
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            chosen = options[int(answer) - 1]
+            rest = [exe for exe in options if exe is not chosen]
+            return dataclasses.replace(target, exe=chosen, alternatives=rest)
+        return target
 
-    def handle_now_playing(self) -> None:
-        """Show what's playing and queued; stop, add or clear games."""
-        self.s.launcher.refresh_running()
-        self.s.clients.refresh()
-        playing = list(self.s.hooks.active.values())
-        state = self.s.queue.state()
-        ui.display_now_playing(playing, state, self.s.queue.last_log_lines(3))
+    # --- watch ------------------------------------------------------------------
 
-        choice = ui.ask(
-            "s = stop the current game, a = queue by search, p = queue from clipboard, "
-            "c = clear waiting games, x = stop everything (Enter to go back):"
-        ).lower()
+    def watch(self) -> None:
+        """Live progress until everything finishes or Ctrl+C."""
+        seen: List[str] = []
+
+        def frame() -> Any:
+            hooks = self._playing()
+            seen.extend(hook.name for hook in hooks if hook.name not in seen)
+            return screens.watch(hooks, self.s.queue.state()), hooks
+
+        view, hooks = frame()
+        if ui.console.is_terminal:
+            ui.console.clear()
+        try:
+            with Live(view, console=ui.console, refresh_per_second=2, transient=False) as live:
+                while True:
+                    time.sleep(1)
+                    view, hooks = frame()
+                    live.update(view)
+                    state = self.s.queue.state()
+                    if not hooks and (not state.items or not state.runner_pid):
+                        break
+        except KeyboardInterrupt:
+            return
+        if seen:
+            self.report.success(
+                f"{', '.join(seen)} finished. Claim the rewards in Discord: Discover → Quests."
+            )
+
+    # --- queue ------------------------------------------------------------------
+
+    def queue_screen(self) -> None:
+        """See and edit the queue."""
         actions: Dict[str, Callable[[], None]] = {
-            "s": lambda: self._stop_current(playing),
-            "a": lambda: self.handle_search(queue=True),
-            "p": lambda: self.handle_paste(queue=True),
+            "a": lambda: self.start_quest(queue=True),
             "c": lambda: self.report.success(f"Removed {self.s.queue.clear()} waiting game(s)."),
             "x": self._stop_everything,
+            "r": self._resume_queue,
+            "s": self._stop_current,
         }
-        if choice in actions:
-            actions[choice]()
+        while True:
+            state = self.s.queue.state()
+            logs = self.s.queue.last_log_lines(3) if state.last_error else []
+            self._show(screens.queue_screen(self._playing(), state, logs))
+            answer = ui.ask("Choose (Enter = back):").lower()
+            if answer in ("",) + BACK:
+                return
+            if answer.isdigit():
+                self._remove_from_queue(int(answer))
+            elif answer in actions:
+                actions[answer]()
+            else:
+                self.report.warn("Type a game's number, or one of the letters shown.")
 
-    def _stop_everything(self) -> None:
-        self.s.launcher.stop_everything()
-        self.report.success("Stopped the queue and every game.")
+    def _remove_from_queue(self, number: int) -> None:
+        removed = self.s.queue.remove(number - 1)
+        if removed:
+            self.report.success(f"Removed {removed.name} from the queue.")
+        else:
+            self.report.warn(f"There's no game {number} in the queue.")
 
-    def _stop_current(self, playing: List[Hook]) -> None:
+    def _stop_current(self) -> None:
         """Stop the playing game (asking which, if several are running)."""
+        playing = self._playing()
         if not playing:
             self.report.warn("Nothing is playing.")
             return
-        exe = playing[0].executable
+        hook = playing[0]
         if len(playing) > 1:
-            for idx, hook in enumerate(playing, start=1):
-                ui.console.print(ui.line(f"  [{idx}] {hook.name} ", (hook.executable, "dim")))
-            answer = ui.ask("Number (or executable) to stop:")
-            if not answer:
+            for idx, each in enumerate(playing, start=1):
+                ui.console.print(ui.line((f"  {idx}  ", screens.KEY), (each.name, "")))
+            answer = ui.ask("Which one? (Enter = cancel):")
+            if not (answer.isdigit() and 1 <= int(answer) <= len(playing)):
                 return
-            exe = (
-                playing[int(answer) - 1].executable
-                if answer.isdigit() and 1 <= int(answer) <= len(playing)
-                else answer
-            )
-        if self.s.hooks.stop(exe):
-            self.report.success(f"Stopped {exe}.")
+            hook = playing[int(answer) - 1]
+        if self.s.hooks.stop(hook.executable):
+            self.report.success(f"Stopped {hook.name}.")
             if self.s.queue.state().items:
-                self.report.hint("The queue will start its next game shortly.")
+                self.report.hint("The queue starts its next game shortly.")
         else:
-            self.report.error(f"{exe} isn't running.")
+            self.report.warn(f"{hook.name} had already stopped.")
 
-    def handle_clients(self, offer_launch: bool = True) -> None:
-        """Show Discord's status and offer to start it."""
+    def _stop_everything(self) -> None:
+        if ui.confirm("Stop the queue and every game?", default=False):
+            self.s.launcher.stop_everything()
+            self.report.success("Stopped the queue and every game.")
+
+    def _resume_queue(self) -> None:
+        if self.s.queue.resume(self.s.launcher.notify):
+            self.report.success("The queue is running again.")
+        else:
+            self.report.info("The queue is already running (or empty).")
+
+    # --- settings, Discord, help -----------------------------------------------------
+
+    def settings_screen(self) -> None:
+        """Change the default minutes, extra time and breaks, or check Discord."""
+        settings = self.s.settings
+        while True:
+            ctx = self.s.clients
+            ctx.refresh()
+            minutes = self.s.launcher.cli_minutes or settings.duration_minutes
+            self._show(
+                screens.settings_screen(
+                    minutes, not self.s.launcher.exact, ctx.client, ctx.unsupported_running
+                )
+            )
+            answer = ui.ask("Choose (Enter = back):").lower()
+            if answer in ("",) + BACK:
+                return
+            if answer == "1":
+                self._set_default_minutes()
+            elif answer == "2":
+                settings.set_relaxed(self.s.launcher.exact)
+                self.s.launcher.exact = not settings.relaxed
+                self.report.success("Extra time and breaks are " + ("on." if settings.relaxed else "off."))
+            elif answer == "3":
+                self.discord_screen()
+            else:
+                self.report.warn("Type 1, 2, 3 or b.")
+
+    def _set_default_minutes(self) -> None:
+        answer = ui.ask("Minutes per quest (most quests need 15):")
+        if not answer:
+            return
+        if not answer.isdigit() or int(answer) <= 0:
+            self.report.warn("Enter a whole number of minutes above 0.")
+            return
+        self.s.settings.set_duration(int(answer))
+        self.s.launcher.cli_minutes = None
+        self.report.success(f"New games run for {answer} min, except games with their own time.")
+
+    def discord_screen(self) -> None:
+        """Every Discord build found, with an offer to start the chosen one."""
         ctx = self.s.clients
         ctx.refresh()
+        ui.show(Group(screens.header("Discord"), ""))
         ui.display_client_status(ctx.statuses, ctx.client, ctx.unsupported_running)
+        ui.console.print()
+        if ctx.client is not None and ctx.client.install and not ctx.client.running:
+            self.start_discord(ask_first=True)
+            return
+        ui.ask("Enter to go back:")
+
+    def start_discord(self, ask_first: bool = False) -> None:
+        """Start the official Discord app and wait for it."""
+        ctx = self.s.clients
+        ctx.refresh()
         status = ctx.client
-        if not offer_launch or status is None or not status.install or status.running:
+        if status is None or not status.install or status.running:
             return
         name = status.spec.name
-        if not ui.confirm(f"Launch {name} now?", default=True):
+        if ask_first and not ui.confirm(
+            f"{name} isn't running, and quests only count while it's open. Start it now?", default=True
+        ):
             return
         if not clients.launch(status):
             self.report.error(f"Couldn't start {name}.")
             return
-        with self.report.busy(f"Waiting for {name} to start..."):
+        with self.report.busy(f"Starting {name}..."):
             clients.wait_for_start(status.spec)
         ctx.refresh()
-        ui.display_client_status(ctx.statuses, ctx.client, ctx.unsupported_running)
-        self.report.hint("Log in if Discord asks you to; quests only progress while you're signed in.")
+        if ctx.client and ctx.client.running:
+            self.report.success(
+                f"{name} is running. Log in if it asks: quests only count while you're signed in."
+            )
+        else:
+            self.report.warn(f"{name} didn't start yet. Give it a moment, or start it yourself.")
 
-    def handle_duration(self) -> None:
-        """Change (and remember) the default duration for new hooks."""
-        current = self.s.settings.duration_minutes
-        answer = ui.ask(f"Default minutes per hook (most quests need 15; now {current}):")
-        if not answer:
-            return
-        if not answer.isdigit() or int(answer) <= 0:
-            self.report.error("Enter a whole number of minutes above 0.")
-            return
-        self.s.settings.set_duration(int(answer))
-        self.s.launcher.cli_minutes = None
-        self.report.success(
-            f"New hooks will run for {answer} min, except games with their own remembered time."
-        )
+    def help_screen(self) -> None:
+        """How veskquest works, briefly."""
+        ui.show(screens.help_screen())
+        ui.ask("Enter to go back:")
 
-    def handle_exit(self) -> None:
-        """Offer to keep this session's hooks running after exiting."""
+    def quit(self) -> None:
+        """Leave, keeping games running unless the user says otherwise."""
         self.s.hooks.prune_finished()
         owned = [hook for hook in self.s.hooks.active.values() if hook.owned]
-        if owned and ui.confirm(f"Keep {len(owned)} hook(s) running in the background?"):
-            self.s.hooks.release_owned()
-            self.report.info(
-                "Hooks keep running until their timers end. "
-                "Use 'veskquest --list' or '--stop' to manage them."
-            )
-            return
-        self.s.hooks.stop_owned()
-        if self.s.queue.state().runner_pid:
-            self.report.info("The quest queue keeps running in the background.")
-        self.report.info("Exiting. Cleaned up hooks.")
+        if owned:
+            names = ", ".join(hook.name for hook in owned)
+            if ui.confirm(f"Keep {names} running after you close veskquest?", default=True):
+                self.s.hooks.release_owned()
+            else:
+                self.s.hooks.stop_owned()
+                self.report.info(f"Stopped {names}.")
+        still = self.s.hooks.discover() or self.s.hooks.active
+        if still or self.s.queue.state().runner_pid:
+            self.report.info("Games keep running in the background. Open veskquest again to check on them.")
 
     # --- loop -------------------------------------------------------------------
 
     def run(self, offer_launch: bool = True) -> None:
         """Main loop."""
-        ui.print_banner()
-        self.handle_clients(offer_launch=offer_launch)
+        if offer_launch:
+            self.start_discord(ask_first=True)
         found = self.s.hooks.discover()
         if found:
-            self.report.info(f"{len(found)} background hook(s) still running.")
+            self.report.info(f"{len(found)} game(s) from an earlier session are still running.")
         handlers: Dict[str, Callable[[], None]] = {
-            "1": self.handle_search,
-            "2": self.handle_paste,
-            "3": self.handle_recent,
-            "4": self.handle_manual,
-            "5": self.handle_now_playing,
-            "6": self.handle_duration,
-            "7": self.handle_clients,
-            "s": self.handle_stream,
+            "1": self.start_quest,
+            "2": self.watch,
+            "3": self.queue_screen,
+            "4": self.settings_screen,
+            "?": self.help_screen,
+            "d": self.start_discord,
         }
         while True:
-            for finished in self.s.hooks.prune_finished():
-                self.report.hint(f"Hook '{finished.executable}' finished its timer.")
-            self.s.hooks.discover()
-            ui.print_menu(
-                running=len(self.s.hooks.active),
-                queued=len(self.s.queue.state().items),
-                duration_minutes=self.s.launcher.cli_minutes or self.s.settings.duration_minutes,
-            )
-            choice = ui.choose("Action", list(handlers) + ["0"], default="1")
-            if choice == "0":
-                self.handle_exit()
+            choice = self.home()
+            if choice == "q":
+                self.quit()
                 return
             handlers[choice]()

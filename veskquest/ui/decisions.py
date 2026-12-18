@@ -16,7 +16,7 @@ class InteractiveDecisions:
     @staticmethod
     def restart_running(game: str, remaining: str) -> bool:
         """Offer a fresh timer for a game that's already running."""
-        return ui.confirm(f"'{game}' is already running ({remaining} left). Restart it with a fresh timer?")
+        return ui.confirm(f"{game} is already running ({remaining} left). Restart its timer?")
 
     @staticmethod
     def resolve_conflict(game: str, running: List[str], can_queue: bool) -> str:
@@ -25,7 +25,7 @@ class InteractiveDecisions:
         if not can_queue:
             return BOTH if ui.confirm("Start it anyway?") else CANCEL
         answer = ui.choose(
-            f"q = queue '{game}' to start when the current game ends, b = run both now, c = cancel",
+            f"q = queue {game} for when the current game ends, b = run both now, c = cancel",
             ["q", "b", "c"],
             default="q",
         )
