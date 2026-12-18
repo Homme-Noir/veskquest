@@ -85,6 +85,8 @@ s. **Stream quest helper:** starts the game and opens a small window titled afte
 
 **How long a game runs**, in order of priority: minutes from pasted quest text, then `--duration`, then the time remembered for that game, then your default.
 
+**A little slack, on by default.** Each run lasts a random 1 to 5 minutes longer than set (so a 16-minute run ends somewhere between 17 and 21 minutes), and the queue rests a random 3 to 10 minutes between games. This keeps runs from being identical back-to-back blocks and leaves a margin over the quest's 15 minutes. It doesn't make veskquest safe or invisible to Discord: see the account-risk section. Use `--exact` to turn both off.
+
 ### Commands
 
 ```bash
@@ -94,6 +96,7 @@ veskquest --game "Genshin" --duration 15     # custom duration in minutes
 veskquest --game "Warframe" --background     # start it and get your terminal back
 veskquest --queue -g "Warframe" -g "ROBLOX"  # run one after another in the background
 veskquest --queue --paste                    # add the copied game to the queue
+veskquest -g "Genshin" -d 15 --exact         # exactly 15 minutes, no random extra
 veskquest --paste --stream                   # stream quest: game + a window to share
 veskquest --list                             # show running games and the queue
 veskquest --stop                             # stop the queue and every game

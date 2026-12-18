@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..domain.durations import resolve_minutes
+from ..domain.durations import describe_extra, extra_seconds, resolve_minutes
 from ..domain.executables import sanitize_executable_path
 from ..domain.models import GameExecutable, QueueItem, Target
 from ..errors import HookError
@@ -44,6 +44,7 @@ class Launcher:
         decisions: Decisions,
         cli_minutes: Optional[int] = None,
         notify: bool = True,
+        exact: bool = False,
     ) -> None:
         self.hooks = hooks
         self.history = history
@@ -55,6 +56,8 @@ class Launcher:
         # Set by --duration; it then wins over remembered values.
         self.cli_minutes = cli_minutes
         self.notify = notify
+        # --exact: no random extra time, no rest between queued games.
+        self.exact = exact
 
     # --- durations ----------------------------------------------------------
 
@@ -121,12 +124,16 @@ class Launcher:
     def _start(self, target: Target, exe: GameExecutable, minutes: int) -> Optional[Hook]:
         try:
             style = self.clients.hook_style(exe.path, exe.os)
-            hook = self.hooks.start(target.name, exe.path, minutes * 60, exe.arguments, style=style)
+            extra = 0 if self.exact else extra_seconds()
+            hook = self.hooks.start(
+                target.name, exe.path, minutes * 60 + extra, exe.arguments, style=style
+            )
         except (HookError, ValueError) as err:
             self.reporter.error(f"Couldn't start the hook: {err}")
             return None
         self.reporter.success(
-            f"Launched hook '{hook.executable}' (PID {hook.pid}) for '{hook.name}', {minutes} min."
+            f"Launched hook '{hook.executable}' (PID {hook.pid}) for '{hook.name}', "
+            f"{minutes} min{describe_extra(extra)}."
         )
         return hook
 
@@ -199,7 +206,10 @@ class Launcher:
         self.refresh_running()
         # Games started outside the queue; the runner waits for these first.
         outside = sorted({hook.name for hook in self.hooks.active.values()})
-        started = self.queue.add(QueueItem(target.name, path, target.exe.arguments, minutes), self.notify)
+        started = self.queue.add(
+            QueueItem(target.name, path, target.exe.arguments, minutes, relaxed=not self.exact),
+            self.notify,
+        )
         if started and outside:
             self.reporter.success(
                 f"Queued '{target.name}' ({minutes} min); it starts when {', '.join(outside)} finishes."

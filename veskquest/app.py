@@ -35,9 +35,11 @@ class Services:
 def build_services(
     reporter: Reporter,
     decisions: Decisions,
+    *,
     paths: Optional[AppPaths] = None,
     cli_minutes: Optional[int] = None,
     notify: bool = True,
+    exact: bool = False,
 ) -> Services:
     """Create the services for one run of veskquest."""
     paths = paths or AppPaths.from_env()
@@ -57,5 +59,6 @@ def build_services(
         decisions=decisions,
         cli_minutes=cli_minutes,
         notify=notify,
+        exact=exact,
     )
     return Services(paths, hooks, history, settings, queue, clients, finder, launcher, reporter)

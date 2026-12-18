@@ -15,12 +15,14 @@ skipped, instead of killing the runner and stranding the rest.
 from __future__ import annotations
 
 import os
+import random
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional
 
+from ..domain.durations import break_seconds, describe_extra, extra_seconds
 from ..domain.models import QueueItem
 from ..errors import HookError
 from ..infra.hooks import STYLE_COPY, HookManager, spawn_self
@@ -44,6 +46,8 @@ class QueueState:
     waiting_for: Optional[str] = None
     # Most recent problem the runner hit, if any.
     last_error: Optional[str] = None
+    # When the runner is resting between games: the time the next one starts.
+    break_until: Optional[float] = None
 
 
 def runner_alive(pid: object) -> bool:
@@ -77,6 +81,7 @@ class QuestQueue:
                 data["items"] = []
             data.setdefault("waiting_for", None)
             data.setdefault("last_error", None)
+            data.setdefault("break_until", None)
             yield data
             if write:
                 write_json_atomic(self.path, data)
@@ -92,6 +97,11 @@ class QuestQueue:
                 items=items,
                 waiting_for=data["waiting_for"] if alive else None,
                 last_error=data["last_error"] if isinstance(data["last_error"], str) else None,
+                break_until=(
+                    data["break_until"]
+                    if alive and isinstance(data["break_until"], (int, float))
+                    else None
+                ),
             )
 
     def add(self, item: QueueItem, notify: bool = True) -> bool:
@@ -152,10 +162,12 @@ class QueueRunner:
         hooks: HookManager,
         poll_seconds: float = 1.0,
         style_for: Callable[[QueueItem], str] = lambda item: STYLE_COPY,
+        rng: Optional[random.Random] = None,
     ) -> None:
         self.queue = queue
         self.hooks = hooks
         self.poll_seconds = poll_seconds
+        self.rng = rng or random.Random()
         # Decided per game when it starts, so a client switch mid-queue is picked up.
         self.style_for = style_for
 
@@ -214,6 +226,7 @@ class QueueRunner:
                 data["runner_pid"] = None
                 data["current"] = None
                 data["waiting_for"] = None
+                data["break_until"] = None
 
     # --- the loop -------------------------------------------------------------
 
@@ -233,39 +246,68 @@ class QueueRunner:
         if waiting is not None:
             self._set_waiting(None)
 
-    def _play(self, item: QueueItem) -> None:
-        """Run one item's hook until it ends; problems are logged, not raised."""
+    def _rest_before_next(self) -> None:
+        """Pause a random few minutes when the next game asks for it."""
+        with self.queue._locked(write=False) as data:  # pylint: disable=protected-access
+            upcoming = QueueItem.from_dict(data["items"][0]) if data["items"] else None
+        if upcoming is None or not upcoming.relaxed:
+            return
+        seconds = break_seconds(self.rng)
+        until = time.time() + seconds
+        with self.queue._locked() as data:  # pylint: disable=protected-access
+            data["break_until"] = until
+        self.log(f"resting {seconds // 60}m {seconds % 60:02d}s before '{upcoming.name}'")
+        while time.time() < until:
+            time.sleep(min(self.poll_seconds * 5, max(0.0, until - time.time())))
+        with self.queue._locked() as data:  # pylint: disable=protected-access
+            data["break_until"] = None
+
+    def _play(self, item: QueueItem) -> bool:
+        """Run one item's hook until it ends; problems are logged, not raised.
+
+        Returns:
+            bool: whether the game actually ran (only then is a rest due).
+        """
+        extra = extra_seconds(self.rng) if item.relaxed else 0
         try:
             style = self.style_for(item)
             hook = self.hooks.start(
-                item.name, item.path, item.duration_minutes * 60, item.arguments, style=style
+                item.name, item.path, item.duration_minutes * 60 + extra, item.arguments, style=style
             )
         except (HookError, ValueError, OSError) as err:
             self._report_error(f"couldn't start '{item.name}': {err}")
-            return
-        self.log(f"started '{item.name}' ({item.path}, {item.duration_minutes} min, {style} hook)")
+            return False
+        self.log(
+            f"started '{item.name}' ({item.path}, {item.duration_minutes} min"
+            f"{describe_extra(extra)}, {style} hook)"
+        )
         while hook.is_running:
             time.sleep(self.poll_seconds)
         self.hooks.prune_finished()
         self.log(f"finished '{item.name}'")
+        return True
 
     def run(self) -> None:
         """Work through the queue until it is empty."""
         if not self._claim():
             return
         self.log("runner started")
+        played_one = False
         try:
             while True:
+                if played_one:
+                    self._rest_before_next()
                 self._wait_for_other_games()
                 item = self._next()
                 if item is None:
                     self.log("queue empty, runner exiting")
                     return
                 try:
-                    self._play(item)
+                    played_one = self._play(item)
                 except Exception as err:  # pylint: disable=broad-exception-caught
                     # Last line of defence: one bad game must not strand the queue.
                     self._report_error(f"unexpected error with '{item.name}': {err!r}")
+                    played_one = False
         finally:
             self.hooks.stop_owned()
             self._release()

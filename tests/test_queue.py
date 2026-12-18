@@ -32,8 +32,8 @@ def fixture_cleanup(paths):
 def test_runner_plays_games_one_after_another(paths):
     queue = QuestQueue(paths)
     hooks = HookManager(paths.hook_sandbox, notify=False)
-    assert queue.add(QueueItem("Game A", "a.exe", "", 5), notify=False) is True
-    assert queue.add(QueueItem("Game B", "dir/b.exe", "", 5), notify=False) is False
+    assert queue.add(QueueItem("Game A", "a.exe", "", 5, relaxed=False), notify=False) is True
+    assert queue.add(QueueItem("Game B", "dir/b.exe", "", 5, relaxed=False), notify=False) is False
 
     assert wait_for(lambda: current_path(queue) == "a.exe")
     assert [i.path for i in queue.state().items] == ["dir/b.exe"]
@@ -153,3 +153,70 @@ def test_runner_accepts_a_pid_recorded_for_its_launcher_process(paths, monkeypat
     assert runner._claim() is True
     with queue._locked(write=False) as data:
         assert data["runner_pid"] == os.getpid()
+
+
+class _FixedRandom:
+    """Stands in for random.Random: every 'random' amount is the same small value."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def randint(self, low, high):  # pylint: disable=unused-argument
+        return self.value
+
+
+def _raw(queue):
+    with queue._locked(write=False) as data:
+        return data
+
+
+def _played_logs(queue):
+    return "\n".join(queue.last_log_lines(20))
+
+
+def test_relaxed_games_get_extra_time_and_a_rest_between_them(paths):
+    queue = QuestQueue(paths, spawn=lambda notify: 0)
+    queue.add(QueueItem("Game A", "a.exe", "", 5), notify=False)
+    queue.add(QueueItem("Game B", "b.exe", "", 5), notify=False)
+    hooks = HookManager(paths.hook_sandbox, notify=False)
+    runner = QueueRunner(queue, hooks, poll_seconds=0.05, rng=_FixedRandom(2))
+    thread = run_in_thread(runner)
+    try:
+        assert wait_for(lambda: "a.exe" in hooks.active)
+        assert "+ 0m 02s" in _played_logs(queue)
+        hooks.stop("a.exe")
+        assert wait_for(lambda: _raw(queue)["break_until"] is not None)
+        assert wait_for(lambda: "b.exe" in hooks.active)
+        assert "resting 0m 02s before 'Game B'" in _played_logs(queue)
+        assert _raw(queue)["break_until"] is None
+    finally:
+        hooks.stop("b.exe")
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_exact_games_run_back_to_back_with_no_extra_time(paths):
+    queue = QuestQueue(paths, spawn=lambda notify: 0)
+    queue.add(QueueItem("Game A", "a.exe", "", 5, relaxed=False), notify=False)
+    queue.add(QueueItem("Game B", "b.exe", "", 5, relaxed=False), notify=False)
+    hooks = HookManager(paths.hook_sandbox, notify=False)
+    runner = QueueRunner(queue, hooks, poll_seconds=0.05, rng=_FixedRandom(600))
+    thread = run_in_thread(runner)
+    try:
+        assert wait_for(lambda: "a.exe" in hooks.active)
+        hooks.stop("a.exe")
+        assert wait_for(lambda: "b.exe" in hooks.active)
+        logs = _played_logs(queue)
+        assert "resting" not in logs and " + " not in logs
+    finally:
+        hooks.stop("b.exe")
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_relaxed_flag_round_trips_and_defaults_on():
+    assert QueueItem.from_dict({"name": "A", "path": "a.exe", "duration_minutes": 5}).relaxed is True
+    off = {"name": "A", "path": "a.exe", "duration_minutes": 5, "relaxed": False}
+    assert QueueItem.from_dict(off).relaxed is False
+    junk = {"name": "A", "path": "a.exe", "duration_minutes": 5, "relaxed": "no"}
+    assert QueueItem.from_dict(junk).relaxed is True

@@ -60,6 +60,8 @@ class QueueItem:
     path: str
     arguments: str
     duration_minutes: int
+    # Add random extra time and rest before this game (off with --exact).
+    relaxed: bool = True
 
     @classmethod
     def from_dict(cls, raw: Any) -> Optional["QueueItem"]:
@@ -72,7 +74,8 @@ class QueueItem:
             return None
         if not path or minutes is None:
             return None
-        return cls(name, path, arguments, minutes)
+        relaxed = raw.get("relaxed", True)
+        return cls(name, path, arguments, minutes, relaxed if isinstance(relaxed, bool) else True)
 
 
 @dataclass

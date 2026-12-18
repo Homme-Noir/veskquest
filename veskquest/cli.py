@@ -75,6 +75,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="add the games to the background queue (run one after another)",
     )
+    add(
+        "--exact",
+        action="store_true",
+        help="run for exactly the set minutes, with no random extra time or rest between queued games",
+    )
     add("--list", action="store_true", help="show running hooks and the queue")
     add("--stop", action="store_true", help="stop the queue and every hook")
     add("--check", action="store_true", help="only report whether the Discord app is ready, then exit")
@@ -221,7 +226,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     reporter = ui.ConsoleReporter()
     decisions = InteractiveDecisions() if interactive else HeadlessDecisions()
     try:
-        services = build_services(reporter, decisions, cli_minutes=args.duration, notify=notify)
+        services = build_services(
+            reporter, decisions, cli_minutes=args.duration, notify=notify, exact=args.exact
+        )
     except VeskquestError as err:
         reporter.error(str(err))
         sys.exit(1)

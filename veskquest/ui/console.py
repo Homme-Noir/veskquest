@@ -9,6 +9,7 @@ alone isn't enough, since rich still eats the backslash in ``a\\[b``.
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 from typing import Iterator, List, Optional, Sequence, Tuple, Union
 
@@ -246,6 +247,9 @@ def display_now_playing(
     console.print(table)
     if queue.waiting_for and queue.items:
         console.print(plain(f"The queue starts its next game when '{queue.waiting_for}' finishes.", "dim"))
+    elif queue.break_until and queue.items:
+        resumes = time.strftime("%H:%M", time.localtime(queue.break_until))
+        console.print(plain(f"Short break between games; the next one starts at {resumes}.", "dim"))
 
 
 def display_history(entries: List[HistoryEntry], default_minutes: int = 30) -> None:
