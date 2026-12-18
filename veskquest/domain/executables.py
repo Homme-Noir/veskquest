@@ -40,6 +40,16 @@ def is_windows_executable(path: str, os_name: str = "") -> bool:
     return path.lower().endswith(".exe")
 
 
+def looks_like_launcher(path: str) -> bool:
+    """True for executables named like a launcher (e.g. ``marvelrivals_launcher.exe``).
+
+    Discord's game list doesn't always flag these with ``is_launcher``, but
+    the Discord app still ignores them: a hook named like a launcher runs
+    and is never detected (seen with Marvel Rivals, Dec 2026).
+    """
+    return "launcher" in path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
 def extract_executables(app: Mapping[str, Any]) -> List[GameExecutable]:
     """Usable executables from a Discord application entry, deduplicated.
 

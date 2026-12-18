@@ -105,3 +105,22 @@ def test_detached_kwargs_per_os(monkeypatch):
 
 def test_suspended_seconds_is_never_negative():
     assert oscompat.suspended_seconds() >= 0
+
+
+def test_launcher_named_executables_go_last(monkeypatch):
+    # Marvel Rivals lists its launcher first without is_launcher; Discord ignores it.
+    app = {
+        "executables": [
+            {"name": "marvelrivals/marvelrivals_launcher.exe", "os": "win32", "is_launcher": False},
+            {"name": "win64/marvel-win64-shipping.exe", "os": "win32", "is_launcher": False},
+            {"name": "marvel", "os": "linux"},
+        ]
+    }
+    monkeypatch.setattr("veskquest.services.games.IS_WINDOWS", False)
+    assert [e.path for e in GameFinder.ranked_executables(app)] == [
+        "win64/marvel-win64-shipping.exe",
+        "marvel",
+        "marvelrivals/marvelrivals_launcher.exe",
+    ]
+    only = {"executables": [{"name": "Launcher.exe", "os": "win32"}]}
+    assert [e.path for e in GameFinder.ranked_executables(only)] == ["launcher.exe"]

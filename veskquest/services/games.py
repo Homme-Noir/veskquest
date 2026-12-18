@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..domain.executables import extract_executables, is_windows_executable
+from ..domain.executables import extract_executables, is_windows_executable, looks_like_launcher
 from ..domain.matching import is_exact_match, roblox_experience
 from ..domain.models import GameExecutable, Target
 from ..errors import CatalogError
@@ -66,15 +66,20 @@ class GameFinder:
 
     @staticmethod
     def ranked_executables(app: App) -> List[GameExecutable]:
-        """A game's executables that Discord on this OS can match, Windows entries first.
+        """A game's executables that Discord on this OS can match, best first.
 
         Windows Discord only matches Windows entries. On Linux both kinds can
         match; Windows entries come first because quest games list them most.
+        Executables named like a launcher go last: Discord ignores them even
+        when its list doesn't flag them as launchers.
         """
         exes = extract_executables(app)
         if IS_WINDOWS:
             exes = [exe for exe in exes if exe.os != "linux"]
-        return sorted(exes, key=lambda exe: not is_windows_executable(exe.path, exe.os))
+        return sorted(
+            exes,
+            key=lambda exe: (looks_like_launcher(exe.path), not is_windows_executable(exe.path, exe.os)),
+        )
 
     def target_from_app(self, app: App, minutes: Optional[int] = None) -> Optional[Target]:
         """Best target for a game, without asking anything (None if nothing to imitate)."""
