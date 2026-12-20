@@ -1,7 +1,9 @@
 name: build
 
-# Tests on Linux and Windows, then builds a single-file executable for each.
-# Push a tag like v1.3.0 to also attach both executables to a GitHub release.
+# Tests on Linux and Windows, and builds the single-file Windows executable.
+# Linux users install with `uv tool install git+https://github.com/Homme-Noir/veskquest`
+# (see the README), so there is no Linux executable.
+# Push a tag like v1.3.0 to attach the Windows executable to a GitHub release.
 on:
   push:
     branches: [main, refactor/architecture]
@@ -10,18 +12,26 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04   # older glibc, so the Linux binary runs on more distros
-            artifact: veskquest-linux-x86_64
-            file: dist/veskquest
-          - os: windows-latest
-            artifact: veskquest-windows-x86_64
-            file: dist/veskquest.exe
-    runs-on: ${{ matrix.os }}
+  test-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt pytest
+      - name: Test
+        run: python -m pytest -q
+      - name: Install the way Linux users do
+        run: |
+          python -m pip install uv
+          uv tool install .
+          "$(uv tool dir --bin)/veskquest" --version
+          "$(uv tool dir --bin)/veskquest" --list
+
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,8 +39,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -r requirements.txt pytest pyinstaller
-      - name: Build the hook stub (Windows)
-        if: runner.os == 'Windows'
+      - name: Build the hook stub
         shell: bash
         run: gcc -O2 -Wall -Wextra -Werror -s -mwindows -o veskquest/stub/vq-stub-windows-x86_64.exe stub/vq_stub.c
       - name: Test
@@ -40,27 +49,23 @@ jobs:
       - name: Smoke test the executable
         shell: bash
         run: |
-          ${{ matrix.file }} --version
-          ${{ matrix.file }} --list
+          dist/veskquest.exe --version
+          dist/veskquest.exe --list
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.file }}
+          name: veskquest-windows-x86_64
+          path: dist/veskquest.exe
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [test-linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
       - name: Rename
-        run: |
-          mv veskquest-linux-x86_64/veskquest veskquest-linux-x86_64.bin
-          mv veskquest-windows-x86_64/veskquest.exe veskquest-windows-x86_64.exe
+        run: mv veskquest-windows-x86_64/veskquest.exe veskquest-windows-x86_64.exe
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            veskquest-linux-x86_64.bin
-            veskquest-windows-x86_64.exe
+          files: veskquest-windows-x86_64.exe

@@ -2,7 +2,7 @@
 
 A small, non-invasive tool for **Linux and Windows** that makes the **Discord desktop app** detect a game as running, for Discord Quests, without installing the game.
 
-Download one file, run it, pick the game. No Python, no setup.
+On Windows, download one file and run it. On Linux, one command installs it. Then pick the game.
 
 Inspired by **orbshacker**, **disactivity**, and **discord-fake-game-launcher**.
 
@@ -33,9 +33,15 @@ Discord has been cracking down on quest automation since April 2026. veskquest n
 
 ### Linux
 
-1. Download `veskquest-linux-x86_64.bin` from [Releases](https://github.com/Homme-Noir/veskquest/releases), then `chmod +x veskquest-linux-x86_64.bin`.
-2. Install the official Discord app natively (Arch: `sudo pacman -S discord`; other distros: the `.deb`/`.tar.gz` from discord.com). **Not the Flatpak**: its sandbox can't see games started outside it.
-3. Run `./veskquest-linux-x86_64.bin`.
+1. Install the official Discord app natively (Arch: `sudo pacman -S discord`; other distros: the `.deb`/`.tar.gz` from discord.com). **Not the Flatpak**: its sandbox can't see games started outside it.
+2. Install [uv](https://docs.astral.sh/uv/) (Arch: `sudo pacman -S uv`; other distros: `curl -LsSf https://astral.sh/uv/install.sh | sh`).
+3. Install veskquest:
+   ```bash
+   uv tool install git+https://github.com/Homme-Noir/veskquest
+   ```
+4. Run `veskquest`.
+
+uv downloads a suitable Python by itself if you don't have one. Update with `uv tool upgrade veskquest`, remove with `uv tool uninstall veskquest`. If your shell says `veskquest: command not found`, run `uv tool update-shell` and open a new terminal.
 
 ### From source (Linux)
 
